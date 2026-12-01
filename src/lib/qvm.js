@@ -650,6 +650,18 @@ import { mountHubGlobe } from './hubGlobe.js';
         $('.modal-box', m).classList.add('modal-box--video');
       });
     });
+    $$('[data-local-video]').forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => {
+        const src = btn.getAttribute('data-local-video') || '';
+        if (!/^\/[^"'<>]+\.mp4$/i.test(src)) return;
+        const caption = ($('figcaption', btn.closest('figure')) && $('figcaption', btn.closest('figure')).textContent) || 'Walkthrough';
+        const m = modal(`<div class="video-pop"><video src="${src}" controls autoplay playsinline title="${caption.replace(/"/g, '')}"></video></div>`);
+        m.classList.add('modal--video');
+        $('.modal-box', m).classList.add('modal-box--video');
+      });
+    });
   }
 
   /* ------------------------------------------------------- Hero inline video */
