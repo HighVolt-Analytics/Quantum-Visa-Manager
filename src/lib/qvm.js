@@ -650,6 +650,17 @@ import { mountHubGlobe } from './hubGlobe.js';
         $('.modal-box', m).classList.add('modal-box--video');
       });
     });
+    $$('[data-inline-youtube]').forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.inlineYoutube;
+        const screen = btn.parentElement;
+        if (!screen || !/^[\w-]{6,}$/.test(id)) return;
+        const title = (btn.getAttribute('aria-label') || 'Video').replace(/"/g, '');
+        screen.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&modestbranding=1&playsinline=1" title="${title}" allow="autoplay; encrypted-media; picture-in-picture; web-share" allowfullscreen></iframe>`;
+      });
+    });
     $$('[data-local-video]').forEach((btn) => {
       if (btn.dataset.bound === '1') return;
       btn.dataset.bound = '1';
