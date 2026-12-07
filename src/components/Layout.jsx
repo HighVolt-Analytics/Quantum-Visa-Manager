@@ -2,6 +2,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import { useEffect } from 'react'
 import Header from './Header'
 import Footer from './Footer'
+import BookDemoEntry from './BookDemoEntry'
 
 const PAGE_KEYS = {
   '/': 'home',
@@ -42,6 +43,7 @@ export default function Layout() {
       <Header pageKey={pageKey} />
       <Outlet />
       <Footer />
+      <BookDemoEntry />
     </>
   )
 }

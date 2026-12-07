@@ -610,6 +610,20 @@ import { mountHubGlobe } from './hubGlobe.js';
     // React StrictMode re-runs page effects on the same DOM in development.
     if (form.dataset.qvmForm === '1') return;
     form.dataset.qvmForm = '1';
+    try {
+      const raw = sessionStorage.getItem('qvm-demo-lead');
+      if (raw) {
+        sessionStorage.removeItem('qvm-demo-lead');
+        const lead = JSON.parse(raw);
+        const parts = String(lead.name || '').trim().split(/\s+/).filter(Boolean);
+        const set = (name, value) => { const input = form.querySelector(`[name="${name}"]`); if (input && value) input.value = value; };
+        set('first', parts[0] || '');
+        set('last', parts.slice(1).join(' '));
+        set('email', lead.email || '');
+        set('org', lead.company || '');
+        set('phone', lead.phone || '');
+      }
+    } catch { /* A blocked store just leaves the booking form blank. */ }
     const succ = $('[data-success]');
     const showUnavailable = () => { form.style.display = 'none'; succ.classList.add('is-on'); succ.focus({ preventScroll: true }); succ.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' }); };
     const booking = setupBooking(form, { onUnavailable: showUnavailable, reduceMotion: reduce });
