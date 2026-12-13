@@ -15,7 +15,7 @@ for (const file of files) execFileSync(process.execPath, ['--check', file], { st
 
 const { app } = await import('@azure/functions')
 const registered = []
-for (const kind of ['http', 'timer']) {
+for (const kind of ['http', 'timer', 'storageQueue']) {
   const original = app[kind]
   app[kind] = (name, options) => {
     registered.push(name)
@@ -23,7 +23,7 @@ for (const kind of ['http', 'timer']) {
   }
 }
 await import('../src/index.js')
-const expected = ['availability', 'bookings', 'diagnostics', 'reconcile', 'v2Availability', 'v2Bookings', 'v2Enquiries', 'v2LegacyNote', 'v2MeetingLookup', 'v2MicrosoftBookings', 'v2Reconcile', 'v2StaffBooking', 'v2StaffBookings', 'v2StaffEnquiries', 'v2StaffEnquiryRetry']
+const expected = ['availability', 'bookings', 'diagnostics', 'reconcile', 'v2Availability', 'v2Bookings', 'v2Enquiries', 'v2EnquiryNotification', 'v2EnquiryNotificationRecovery', 'v2LegacyNote', 'v2MeetingLookup', 'v2MicrosoftBookings', 'v2Reconcile', 'v2StaffBooking', 'v2StaffBookings', 'v2StaffEnquiries', 'v2StaffEnquiryRetry']
 if (registered.sort().join() !== expected.join()) {
   throw new Error(`Unexpected function registrations: ${registered.join(', ')}`)
 }

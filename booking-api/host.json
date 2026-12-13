@@ -14,6 +14,12 @@
     }
   },
   "extensions": {
+    "queues": {
+      "batchSize": 1,
+      "newBatchThreshold": 0,
+      "maxDequeueCount": 3,
+      "visibilityTimeout": "00:01:30"
+    },
     "http": {
       "routePrefix": "api"
     }

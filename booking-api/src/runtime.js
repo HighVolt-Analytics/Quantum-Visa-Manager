@@ -10,8 +10,10 @@ import { Ledger } from './lib/ledger.js'
 import { Reconciler } from './lib/reconciler.js'
 import { AzureTableStore } from './lib/tableStore.js'
 import { verifyTurnstile } from './lib/turnstile.js'
+import { enqueueLedgerlineNotification } from './lib/v2/enquiryQueue.js'
 
 let infra = null
+let cachedLedgerlineSql = null
 
 function buildInfra(cfg) {
   const credential = new ManagedIdentityCredential({ clientId: cfg.clientId })
@@ -88,9 +90,24 @@ function siteStores(env) {
     for (const site of SITES) stores[site] = null
     return stores
   }
-  const credential = tableCredential(env)
+  const cacheKey = `${server}|${String(env.AZURE_CLIENT_ID || '').trim()}|${Boolean(env.WEBSITE_INSTANCE_ID)}`
+  const credential = cachedLedgerlineSql?.key === cacheKey
+    ? cachedLedgerlineSql.store.credential
+    : tableCredential(env)
   for (const site of SITES) {
-    stores[site] = new SqlSiteStore({ site, server, database: SQL_DATABASES[site], credential })
+    if (site === 'ledgerline' && cachedLedgerlineSql?.key === cacheKey) {
+      stores[site] = cachedLedgerlineSql.store
+      continue
+    }
+    const store = new SqlSiteStore({
+      site,
+      server,
+      database: SQL_DATABASES[site],
+      credential,
+      ...(site === 'ledgerline' ? { poolOptions: { max: 5, min: 0, idleTimeoutMillis: 30000 } } : {}),
+    })
+    stores[site] = store
+    if (site === 'ledgerline') cachedLedgerlineSql = { key: cacheKey, store }
   }
   return stores
 }
@@ -116,14 +133,17 @@ export function getSharedResources(env = process.env) {
   const anySite = Object.values(stores).some(Boolean)
   const legacyStore = legacyTableStore(env)
   const storageConfigured = Boolean(cfg.tablesConnectionString || (cfg.storageAccount && cfg.clientId))
+  const enqueueEnquiryNotification = stores.ledgerline && cfg.storageAccount
+    ? (enquiryId) => enqueueLedgerlineNotification({ accountName: cfg.storageAccount, credential: stores.ledgerline.credential }, enquiryId)
+    : null
   if (!storageConfigured && !anySite && !legacyStore) {
-    return { storageConfigured: false, store: null, stores, legacyStore: null, getToken: null, calendar: null }
+    return { storageConfigured: false, store: null, stores, legacyStore: null, getToken: null, calendar: null, enqueueEnquiryNotification }
   }
   if (!storageConfigured) {
-    return { storageConfigured: true, store: null, stores, legacyStore, getToken: null, calendar: null }
+    return { storageConfigured: true, store: null, stores, legacyStore, getToken: null, calendar: null, enqueueEnquiryNotification }
   }
   const i = (infra ??= buildInfra(cfg))
-  return { storageConfigured: true, store: i.store, stores, legacyStore, getToken: i.getToken, calendar: i.calendar }
+  return { storageConfigured: true, store: i.store, stores, legacyStore, getToken: i.getToken, calendar: i.calendar, enqueueEnquiryNotification }
 }
 
 export function getDiagnosticsDeps(env = process.env) {

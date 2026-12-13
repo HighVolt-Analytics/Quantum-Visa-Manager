@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
 import { V2_RATELIMITS_TABLE } from './config.js'
 import { ConflictError, PreconditionError } from '../tableStore.js'
 
@@ -37,7 +38,7 @@ function newEtag() {
  * Queries use the managed-identity token and never include a SQL password.
  */
 export class SqlSiteStore {
-  constructor({ site, server, database, credential, execute = null }) {
+  constructor({ site, server, database, credential, execute = null, poolOptions }) {
     this.site = site
     this.server = server
     this.database = database
@@ -46,12 +47,15 @@ export class SqlSiteStore {
     this.connected = false
     this.pool = null
     this.poolToken = null
+    this.poolTokenExpiresAt = 0
+    this.poolOptions = poolOptions
   }
 
   async resetPool() {
     const pool = this.pool
     this.pool = null
     this.poolToken = null
+    this.poolTokenExpiresAt = 0
     this.connected = false
     if (pool) await pool.close().catch(() => {})
   }
@@ -101,6 +105,7 @@ export class SqlSiteStore {
   }
 
   async query(batch) {
+    const started = performance.now()
     try {
       if (this.execute) return await this.execute(batch)
       return await this.runMssql(batch)
@@ -111,13 +116,21 @@ export class SqlSiteStore {
       const wrapped = new Error('sql_unavailable')
       wrapped.code = 'sql_unavailable'
       throw wrapped
+    } finally {
+      batch.onTiming?.(batch.stage || 'sql_query', Math.round(performance.now() - started))
     }
   }
 
-  async ensurePool() {
-    if (this.pool?.connected) return this.pool
+  async ensurePool(onTiming) {
+    if (this.pool?.connected && this.poolTokenExpiresAt > Date.now() + 120000) {
+      onTiming?.('sql_pool_reuse', 0)
+      return this.pool
+    }
+    if (this.pool) await this.resetPool()
     const credential = this.credential
+    let started = performance.now()
     const token = credential ? await credential.getToken('https://database.windows.net/.default') : null
+    onTiming?.('sql_token', Math.round(performance.now() - started))
     if (!token?.token) {
       const err = new Error('sql_token')
       err.code = 'sql_unavailable'
@@ -129,23 +142,31 @@ export class SqlSiteStore {
       database: this.database,
       connectionTimeout: 5000,
       requestTimeout: 8000,
+      ...(this.poolOptions ? { pool: this.poolOptions } : {}),
       options: { encrypt: true, trustServerCertificate: false },
       authentication: {
         type: 'azure-active-directory-access-token',
         options: { token: token.token },
       },
     })
+    started = performance.now()
     await pool.connect()
+    onTiming?.('sql_connect', Math.round(performance.now() - started))
     this.pool = pool
     this.poolToken = token.token
+    this.poolTokenExpiresAt = Number(token.expiresOnTimestamp) || Date.now() + 50 * 60 * 1000
     this.connected = true
     return pool
   }
 
   async runMssql(batch) {
     try {
-      const pool = await this.ensurePool()
-      if (!batch.transaction) return await executeStatement(pool, batch.statements[0])
+      const pool = await this.ensurePool(batch.onTiming)
+      let started = performance.now()
+      if (!batch.transaction) {
+        try { return await executeStatement(pool, batch.statements[0]) }
+        finally { batch.onTiming?.(batch.stage || 'sql_statement', Math.round(performance.now() - started)) }
+      }
       const sql = (await import('mssql')).default
       const tx = new sql.Transaction(pool)
       await tx.begin()
