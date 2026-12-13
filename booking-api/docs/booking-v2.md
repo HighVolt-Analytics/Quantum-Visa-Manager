@@ -59,6 +59,28 @@ Availability is limited to 30 requests per 10 minutes per caller, and booking to
 
 Turnstile hostnames come only from `BOOKING_ORIGINS_<SITE>` for the submitted site. A token whose hostname belongs to another site is rejected. An empty origin list fails closed.
 
+## Ledgerline enquiry notifications
+
+`POST /api/v2/enquiries` validates the request and Turnstile token, inserts the enquiry in the existing `Ledgerline.dbo.enquiries` table, then publishes only the enquiry UUID to the `ledgerline-enquiry-notifications` Azure Storage Queue. It returns `received` only after the SQL insert succeeds. Email delivery is handled independently by the queue-triggered Function using the existing `support@highvolt.tech` sender and `arup@highvolt.tech` recipient; the existing SQL row's `email_status` records the outcome.
+
+The queue uses the existing `AzureWebJobsStorage` identity-based connection and account. The Function managed identity already has Storage Queue Data Contributor on that account, so no additional setting, permission, storage account, or paid resource is required. The queue is created on first use if needed. Queue retries are limited to three dequeue attempts with a 90-second visibility delay. `email_attempts` remains capped at three by the conditional SQL claim. Graph outcomes that are uncertain remain `unknown` and are never sent again automatically. A five-minute recovery timer finds durable `pending` SQL rows whose queue publication failed and re-publishes their UUIDs; stale `sending` rows are changed to `unknown` after five minutes to avoid duplicate messages after an interrupted send. Duplicate queue messages are harmless because the SQL claim is conditional.
+
+The Ledgerline SQL pool is reused across warm Function requests and refreshes its managed-identity SQL token before expiry. Only the Ledgerline store is cached; other site stores and booking flows keep their existing lifecycle. Warm telemetry uses fixed stage names and durations only: client Turnstile token generation (bounded, browser-reported duration), Turnstile verification, SQL token/pool/connect/query, queue publication, Graph authentication/request, HTTP total, notification status update, recovery, and worker duration. It excludes customer fields, IPs, Turnstile/Graph/SQL tokens, and mail content. Process age is a cold-start correlation hint, not a measured Azure platform cold-start duration.
+
+No SQL migration is required. No additional application setting or role assignment is required. The queue adds a small number of Storage Queue transactions and one SQL recovery scan every five minutes; it uses the existing Consumption Function plan and storage account, and does not enable Always Ready.
+
+### Enquiry queue deployment and rollback
+
+Deploy the Function package containing the queue trigger and recovery timer. If pre-creating the queue is preferred, use the existing account and managed-identity login:
+
+```powershell
+az storage queue create --account-name sthvbookv2prodaue --name ledgerline-enquiry-notifications --auth-mode login
+```
+
+Verify that a new enquiry has `email_status = 'sent'` and that a controlled queue failure leaves the SQL row `pending` until the recovery timer publishes it. Do not test by sending messages to a real customer without approval.
+
+For rollback, first inspect the queue and SQL notification states. Let all active messages finish, and reconcile `pending`, `sending`, or `unknown` enquiries with the existing staff workflow before restoring the prior Function package. Keep the queue and SQL rows; do not delete or recreate the table. No database rollback is needed.
+
 ## Placeholders
 
 Assignee addresses, appointment length, notice, horizon, storage accounts, and Graph permission are not assumed. Until the variables below are set, a switched-on site still returns `unconfigured` and writes nothing. The organizer and staff sender are fixed as `support@highvolt.tech`; that mailbox still needs Graph permission before a switch is turned on.
