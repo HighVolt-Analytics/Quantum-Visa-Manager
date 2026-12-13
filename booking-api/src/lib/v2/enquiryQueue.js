@@ -4,13 +4,17 @@ export const LEDGERLINE_ENQUIRY_QUEUE = 'ledgerline-enquiry-notifications'
 
 let cachedClient
 
-export function createLedgerlineQueueSender({ accountName, credential, client = null }) {
+export function createLedgerlineQueueSender({ accountName, credential, client = null, queueUrl = null, clientOptions = {} }) {
   if (!/^[a-z0-9]{3,24}$/.test(String(accountName || '')) || !credential) {
     const error = new Error('enquiry_queue_unconfigured')
     error.code = 'enquiry_queue_unconfigured'
     throw error
   }
-  const queue = client || new QueueClient(`https://${accountName}.queue.core.windows.net`, LEDGERLINE_ENQUIRY_QUEUE, credential)
+  const queue = client || new QueueClient(
+    queueUrl || `https://${accountName}.queue.core.windows.net/${LEDGERLINE_ENQUIRY_QUEUE}`,
+    credential,
+    clientOptions,
+  )
   let initialized = null
   return async (enquiryId) => {
     if (!initialized) initialized = queue.createIfNotExists({ abortSignal: AbortSignal.timeout(1800) })
@@ -20,7 +24,10 @@ export function createLedgerlineQueueSender({ accountName, credential, client = 
       initialized = null
       throw error
     }
-    await queue.sendMessage(JSON.stringify({ enquiryId }), { abortSignal: AbortSignal.timeout(1800) })
+    // Azure Functions queue triggers decode Base64 by default. The Azure Queue
+    // SDK sends message text verbatim, so encode the JSON explicitly on the wire.
+    const message = Buffer.from(JSON.stringify({ enquiryId }), 'utf8').toString('base64')
+    await queue.sendMessage(message, { abortSignal: AbortSignal.timeout(1800) })
   }
 }
 

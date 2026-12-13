@@ -6,7 +6,7 @@ test('notification queue sends only the enquiry id and creates the queue once', 
   const calls = []
   const client = {
     async createIfNotExists() { calls.push('create') },
-    async sendMessage(message) { calls.push(JSON.parse(message)) },
+    async sendMessage(message) { calls.push(JSON.parse(Buffer.from(message, 'base64').toString('utf8'))) },
   }
   const enqueue = createLedgerlineQueueSender({ accountName: 'sthvbookv2prodaue', credential: {}, client })
   await enqueue('8d41c4ad-239f-4e7d-9aa4-70abe7891297')
