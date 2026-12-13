@@ -21,6 +21,7 @@ export const RATE_LIMITS = Object.freeze({
   availability: { limit: 30, windowMs: 10 * 60 * 1000 },
   // Shared default for v1 and all v2 sites (no per-site override). Raised from 5 to ease repeat testing.
   booking: { limit: 10, windowMs: 60 * 60 * 1000 },
+  enquiry: { limit: 5, windowMs: 60 * 60 * 1000 },
 })
 
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([

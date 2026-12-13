@@ -65,25 +65,26 @@ export function validateV2Booking(body) {
   // HighVolt demo bookings use name/email/address/phone/special requests, not the
   // product-site questionnaire. Other non-QVM sites keep their required practice fields.
   const isHva = site === 'hva'
+  const isLedgerline = site === 'ledgerline'
   const answers = {
     size: check(
       'size',
       site === 'qvm'
         ? choice(a.size, OPTIONS.size)
-        : text(a.size, { required: !isHva, max: 200 }),
+        : text(a.size, { required: !isHva && !isLedgerline, max: 200 }),
     ),
     system: check(
       'system',
       site === 'qvm'
         ? choice(a.system, OPTIONS.system)
-        : text(a.system, { required: !isHva, max: 200 }),
+        : text(a.system, { required: !isHva && !isLedgerline, max: 200 }),
     ),
     systemName: check('systemName', text(a.systemName, { required: false, max: 120 })),
     bottleneck: check(
       'bottleneck',
       site === 'qvm'
         ? choice(a.bottleneck, OPTIONS.bottleneck)
-        : text(isHva ? (a.specialRequests || a.bottleneck) : a.bottleneck, { required: !isHva, max: 500 }),
+        : text(isHva ? (a.specialRequests || a.bottleneck) : a.bottleneck, { required: !isHva && !isLedgerline, max: 500 }),
     ),
     first: check('first', text(a.first, { required: true, max: 80 })),
     last: check('last', text(a.last, { required: true, max: 80 })),
