@@ -71,7 +71,7 @@ No SQL migration is required. No additional application setting or role assignme
 
 ### Enquiry queue deployment and rollback
 
-Deploy the Function package containing the queue trigger and recovery timer. If pre-creating the queue is preferred, use the existing account and managed-identity login:
+Before deploying the Function package containing the queue trigger and recovery timer, create the queue in the existing storage account. The Function host polls this queue when the app starts. Use the already-authorized managed identity; no role grant or storage account is needed:
 
 ```powershell
 az storage queue create --account-name sthvbookv2prodaue --name ledgerline-enquiry-notifications --auth-mode login
@@ -79,7 +79,7 @@ az storage queue create --account-name sthvbookv2prodaue --name ledgerline-enqui
 
 Verify that a new enquiry has `email_status = 'sent'` and that a controlled queue failure leaves the SQL row `pending` until the recovery timer publishes it. Do not test by sending messages to a real customer without approval.
 
-For rollback, first inspect the queue and SQL notification states. Let all active messages finish, and reconcile `pending`, `sending`, or `unknown` enquiries with the existing staff workflow before restoring the prior Function package. Keep the queue and SQL rows; do not delete or recreate the table. No database rollback is needed.
+There is no dedicated Azure Function rollback workflow. For rollback, first inspect the queue and SQL notification states. Let active messages finish and reconcile `pending`, `sending`, or `unknown` enquiries with the existing staff workflow. Revert the release commit through a reviewed PR to `main`, wait for checks, then run the same manual `booking-api-v2.yml` dispatch from `main` with `DEPLOY` confirmation to publish the reverted package. Keep the queue and SQL rows; do not delete or recreate the table. No database rollback is needed.
 
 ## Placeholders
 
