@@ -23,7 +23,7 @@ for (const kind of ['http', 'timer']) {
   }
 }
 await import('../src/index.js')
-const expected = ['availability', 'bookings', 'diagnostics', 'reconcile', 'v2Availability', 'v2Bookings', 'v2LegacyNote', 'v2MeetingLookup', 'v2MicrosoftBookings', 'v2Reconcile', 'v2StaffBooking', 'v2StaffBookings']
+const expected = ['availability', 'bookings', 'diagnostics', 'reconcile', 'v2Availability', 'v2Bookings', 'v2Enquiries', 'v2LegacyNote', 'v2MeetingLookup', 'v2MicrosoftBookings', 'v2Reconcile', 'v2StaffBooking', 'v2StaffBookings', 'v2StaffEnquiries', 'v2StaffEnquiryRetry']
 if (registered.sort().join() !== expected.join()) {
   throw new Error(`Unexpected function registrations: ${registered.join(', ')}`)
 }
