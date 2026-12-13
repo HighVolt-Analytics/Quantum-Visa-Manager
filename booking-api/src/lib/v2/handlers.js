@@ -172,7 +172,8 @@ export function makeV2EnquiriesHandler(getResources, env = () => process.env) {
         token: cleanText(body.turnstileToken, 2048),
       }
       const email = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(values.workEmail)
-      const fields = ['fullName','workEmail','company','idempotencyKey','turnstileToken'].filter((key) => !values[key])
+      const fields = ['fullName','workEmail','company','idempotencyKey'].filter((key) => !values[key])
+      if (!values.token) fields.push('turnstileToken')
       if (!email && values.workEmail) fields.push('workEmail')
       if (body.phoneNumber && !values.phoneNumber) fields.push('phoneNumber')
       if (fields.length) return respond(400, { status: 'invalid', fields: [...new Set(fields)] })
