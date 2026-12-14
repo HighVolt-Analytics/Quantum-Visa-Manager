@@ -8,7 +8,7 @@ function Col({ title, items }) {
       <ul>
         {items.map(([label, to]) => (
           <li key={to + label}>
-            <Link to={to}>{label}</Link>
+            {to.endsWith('.pdf') ? <a href={to}>{label}</a> : <Link to={to}>{label}</Link>}
           </li>
         ))}
       </ul>
@@ -74,7 +74,7 @@ export default function Footer() {
               ['Security', '/ai-control-security'],
               ['Data residency', '/ai-control-security#residency'],
               ['Privacy', '/privacy'],
-              ['Terms', '/terms'],
+              ['Terms', '/01-platform-terms-of-service_qvm_s.pdf'],
             ]}
           />
         </div>
@@ -95,7 +95,7 @@ export default function Footer() {
           <span>© 2026 High Volt Analytics. Made in Sydney, Australia. Prices in AUD.</span>
           <nav aria-label="Legal">
             <Link to="/privacy">Privacy</Link>
-            <Link to="/terms">Terms</Link>
+            <a href="/01-platform-terms-of-service_qvm_s.pdf">Terms</a>
             <Link to="/ai-control-security">Security</Link>
             <Link to="/ai-control-security#residency">Data residency</Link>
             <Link to="/support">Support</Link>

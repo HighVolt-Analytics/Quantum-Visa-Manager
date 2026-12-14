@@ -1,7 +1,17 @@
+import { useEffect } from 'react'
 import { Link, Route, Routes } from 'react-router-dom'
 import Layout from './components/Layout'
 import HtmlPage from './components/HtmlPage'
 import { PAGES } from './pages/pages'
+
+const TERMS_DOC = '/01-platform-terms-of-service_qvm_s.pdf'
+
+function TermsDocument() {
+  useEffect(() => {
+    window.location.replace(TERMS_DOC)
+  }, [])
+  return null
+}
 
 export default function App() {
   return (
@@ -15,6 +25,7 @@ export default function App() {
             element={<HtmlPage html={p.html} title={p.title} description={p.description} />}
           />
         ))}
+        <Route path="terms" element={<TermsDocument />} />
         <Route
           path="*"
           element={

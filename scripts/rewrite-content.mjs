@@ -17,7 +17,7 @@ const hrefMap = {
   'support.html': '/support',
   'book-demo.html': '/book-demo',
   'privacy.html': '/privacy',
-  'terms.html': '/terms',
+  'terms.html': '/01-platform-terms-of-service_qvm_s.pdf',
 }
 
 for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.html'))) {
