@@ -183,6 +183,32 @@ test('v2 validation stores consent and keeps extra submitted answer fields', () 
   assert.equal(qvm.value.answers.consent, true)
 })
 
+test('Ledgerline booking permits empty questionnaire answers while other sites still require them', () => {
+  const ledgerline = validateV2Booking({
+    site: 'ledgerline',
+    idempotencyKey: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    slotStart: '2026-11-08T22:00:00.000Z',
+    timeZone: 'Australia/Sydney',
+    turnstileToken: 'token',
+    answers: { first: 'Ada', last: 'Lovelace', email: 'ada@example.test', org: 'Example Co', country: 'Australia', consent: true },
+  })
+  assert.equal(ledgerline.ok, true)
+  assert.equal(ledgerline.value.answers.size, '')
+  assert.equal(ledgerline.value.answers.system, '')
+  assert.equal(ledgerline.value.answers.bottleneck, '')
+
+  const agent = validateV2Booking({
+    site: 'agent',
+    idempotencyKey: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    slotStart: '2026-11-08T22:00:00.000Z',
+    timeZone: 'Australia/Sydney',
+    turnstileToken: 'token',
+    answers: { first: 'Ada', last: 'Lovelace', email: 'ada@example.test', org: 'Example Co', country: 'Australia', consent: true },
+  })
+  assert.equal(agent.ok, false)
+  assert.ok(['size', 'system', 'bottleneck'].every((field) => agent.errors.includes(field)))
+})
+
 test('v2 switches default off and HVA stays off', () => {
   const cfg = readV2Config({})
   for (const site of ['hva', 'agent', 'qvm', 'ledgerline', 'edupass']) {

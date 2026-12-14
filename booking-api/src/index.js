@@ -3,8 +3,9 @@ import { makeAvailabilityHandler } from './functions/availability.js'
 import { makeBookingsHandler } from './functions/bookings.js'
 import { makeDiagnosticsHandler } from './functions/diagnostics.js'
 import { makeReconcileHandler } from './functions/reconcile.js'
-import { makeV2AvailabilityHandler, makeV2BookingsHandler, makeV2LegacyNoteHandler, makeV2MeetingLookupHandler, makeV2MicrosoftBookingsHandler, makeV2ReconcileHandler, makeV2StaffDetailHandler, makeV2StaffHandler } from './lib/v2/handlers.js'
+import { makeV2AvailabilityHandler, makeV2BookingsHandler, makeV2EnquiriesHandler, makeV2EnquiryNotificationHandler, makeV2EnquiryNotificationRecoveryHandler, makeV2LegacyNoteHandler, makeV2MeetingLookupHandler, makeV2MicrosoftBookingsHandler, makeV2ReconcileHandler, makeV2StaffDetailHandler, makeV2StaffEnquiriesHandler, makeV2StaffEnquiryRetryHandler, makeV2StaffHandler } from './lib/v2/handlers.js'
 import { getDiagnosticsDeps, getRuntime, getSharedResources } from './runtime.js'
+import { LEDGERLINE_ENQUIRY_QUEUE } from './lib/v2/enquiryQueue.js'
 
 const runtime = () => getRuntime()
 
@@ -50,6 +51,39 @@ app.http('v2Bookings', {
   authLevel: 'anonymous',
   route: 'v2/bookings',
   handler: makeV2BookingsHandler(resources),
+})
+
+app.http('v2Enquiries', {
+  methods: ['POST', 'OPTIONS'],
+  authLevel: 'anonymous',
+  route: 'v2/enquiries',
+  handler: makeV2EnquiriesHandler(resources),
+})
+
+app.storageQueue('v2EnquiryNotification', {
+  queueName: LEDGERLINE_ENQUIRY_QUEUE,
+  connection: 'AzureWebJobsStorage',
+  handler: makeV2EnquiryNotificationHandler(resources),
+})
+
+app.timer('v2EnquiryNotificationRecovery', {
+  schedule: '0 */5 * * * *',
+  runOnStartup: false,
+  handler: makeV2EnquiryNotificationRecoveryHandler(resources),
+})
+
+app.http('v2StaffEnquiries', {
+  methods: ['GET', 'PATCH'],
+  authLevel: 'anonymous',
+  route: 'v2/staff/enquiries',
+  handler: makeV2StaffEnquiriesHandler(resources),
+})
+
+app.http('v2StaffEnquiryRetry', {
+  methods: ['POST'],
+  authLevel: 'anonymous',
+  route: 'v2/staff/enquiries/{enquiryId}/retry-email',
+  handler: makeV2StaffEnquiryRetryHandler(resources),
 })
 
 app.http('v2StaffBookings', {

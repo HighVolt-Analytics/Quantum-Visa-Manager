@@ -10,6 +10,10 @@ import { SITES, SITE_DOMAINS } from './roster.js'
 import { isValidTimeZone } from './schedule.js'
 import { V2BookingService } from './service.js'
 import { timingSafeEqual } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
+import { EnquiriesStore } from './enquiriesStore.js'
+import { ConflictError } from '../tableStore.js'
+import { siteTurnstileHostnames } from './config.js'
 
 function tokensMatch(provided, expected) {
   if (!expected || !provided) return false
@@ -27,12 +31,19 @@ export function staffUnauthorized(request, cfg) {
   return null
 }
 
-function graphClient(getToken, fetchImpl = fetch) {
+export function graphClient(getToken, fetchImpl = fetch, onTiming) {
   const GRAPH = 'https://graph.microsoft.com/v1.0'
   async function request(mailbox, method, path, body) {
     if (!mailbox) throw new GraphError('mailbox_unconfigured', { status: 503 })
-    const token = await getToken()
+    let started = performance.now()
+    let token
+    try {
+      token = await getToken()
+    } finally {
+      onTiming?.('graph_auth', Math.round(performance.now() - started))
+    }
     let res
+    started = performance.now()
     try {
       res = await fetchImpl(`${GRAPH}/users/${encodeURIComponent(mailbox)}${path}`, {
         method,
@@ -47,6 +58,8 @@ function graphClient(getToken, fetchImpl = fetch) {
     } catch (err) {
       const code = err?.name === 'TimeoutError' ? 'timeout' : 'network'
       throw new GraphError(code, { retryable: true, uncertain: method !== 'GET' })
+    } finally {
+      onTiming?.('graph_request', Math.round(performance.now() - started))
     }
     if (res.status === 204) return null
     const data = await res.json().catch(() => null)
@@ -108,6 +121,249 @@ function graphClient(getToken, fetchImpl = fetch) {
       })
       return { acceptedByGraph: true }
     },
+  }
+}
+
+const ENQUIRY_EMAIL = 'arup@highvolt.tech'
+const ENQUIRY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+let enquiryInvocationCount = 0
+// eslint-disable-next-line no-control-regex
+const cleanText = (value, max) => typeof value === 'string' && value.trim() && value.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : ''
+
+async function sendEnquiryNotice(row, resources, cfg, log) {
+  if (!resources.getToken) return { status: 'pending', retryable: false }
+  const repo = new EnquiriesStore(resources.stores.ledgerline, { log })
+  const mail = graphClient(resources.getToken, fetch, (stage, durationMs) =>
+    log?.info('v2_enquiry_stage', { site: 'ledgerline', stage, durationMs }))
+  const claimed = await repo.claimEmail(row.enquiry_id)
+  const current = claimed.rows?.[0]
+  if (!current) return { status: 'not_claimed', retryable: false }
+  const body = [
+    'A new Quantum LedgerLine website enquiry was received.', '',
+    `Enquiry ID: ${current.enquiry_id}`,
+    `Name: ${current.full_name}`,
+    `Work email: ${current.work_email}`,
+    `Company: ${current.company}`,
+    `Phone: ${current.phone_number || 'Not provided'}`,
+    `Received: ${current.created_at || ''}`,
+    `Source: ${current.source}`,
+  ].join('\n')
+  try {
+    await mail.sendMail({ sender: cfg.notifySender, to: ENQUIRY_EMAIL, subject: 'New website enquiry – Quantum LedgerLine', body, idempotencyKey: `enquiry-${current.enquiry_id}` })
+  } catch (err) {
+    const state = err instanceof GraphError && err.uncertain ? 'unknown' : 'failed'
+    await repo.setEmail(current.enquiry_id, state).catch(() => {})
+    return { status: state, retryable: state === 'failed' && (!(err instanceof GraphError) || err.retryable) }
+  }
+  try {
+    await repo.setEmail(current.enquiry_id, 'sent')
+    return { status: 'sent', retryable: false }
+  } catch (err) {
+    // Graph accepted the notification but SQL did not record it. Treat the result
+    // as uncertain and never send a duplicate automatically.
+    log?.warn('v2_enquiry_status_update_failed', { site: 'ledgerline', code: errorCode(err) })
+    await repo.setEmail(current.enquiry_id, 'unknown').catch(() => {})
+    return { status: 'unknown', retryable: false }
+  }
+}
+
+/** Public Ledgerline popup intake; uses only the existing SQL table and existing Graph sender. */
+export function makeV2EnquiriesHandler(getResources, env = () => process.env) {
+  return async (request, context) => {
+    const log = createLogger(context)
+    const requestStarted = performance.now()
+    log.info('v2_enquiry_stage', {
+      site: 'ledgerline',
+      stage: 'function_process_age',
+      durationMs: Math.round(process.uptime() * 1000),
+      status: enquiryInvocationCount++ === 0 ? 'first' : 'warm',
+    })
+    const origin = request.headers.get('origin') || ''
+    const current = env()
+    const cfg = readV2Config(current)
+    const allowed = siteOrigins(cfg, 'ledgerline')
+    const respond = (status, body) => v2PublicReply(json(status, body), origin, allowed)
+    if (request.method === 'OPTIONS') return corsPreflight(origin, allowed)
+    try {
+      if (Number(request.headers.get('content-length') || 0) > 8192) return respond(413, { status: 'invalid', fields: ['body'] })
+      const rawBody = await request.text()
+      if (rawBody.length > 8192) return respond(413, { status: 'invalid', fields: ['body'] })
+      const body = (() => { try { return JSON.parse(rawBody) } catch { return null } })()
+      if (!body || typeof body !== 'object' || body.site !== 'ledgerline') return respond(400, { status: 'invalid', fields: ['body'] })
+      const clientTurnstileMs = body.clientTimings?.turnstileTokenMs
+      if (typeof clientTurnstileMs === 'number' && Number.isFinite(clientTurnstileMs) && clientTurnstileMs >= 0 && clientTurnstileMs <= 600000) {
+        log.info('v2_enquiry_stage', { site: 'ledgerline', stage: 'client_turnstile_token', durationMs: Math.round(clientTurnstileMs) })
+      }
+      const gate = publicWriteGate(cfg, 'ledgerline', origin)
+      if (!gate.ok) return respond(gate.httpStatus, gate.body)
+      if (!originAllowed(request, allowed)) return respond(403, { status: 'forbidden' })
+      const values = {
+        fullName: cleanText(body.fullName, 200), workEmail: cleanText(body.workEmail, 254),
+        company: cleanText(body.company, 250), phoneNumber: body.phoneNumber ? cleanText(body.phoneNumber, 50) : null,
+        idempotencyKey: typeof body.idempotencyKey === 'string' && ENQUIRY_UUID.test(body.idempotencyKey) ? body.idempotencyKey.toLowerCase() : '',
+        token: cleanText(body.turnstileToken, 2048),
+      }
+      const email = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(values.workEmail)
+      const fields = ['fullName','workEmail','company','idempotencyKey'].filter((key) => !values[key])
+      if (!values.token) fields.push('turnstileToken')
+      if (!email && values.workEmail) fields.push('workEmail')
+      if (body.phoneNumber && !values.phoneNumber) fields.push('phoneNumber')
+      if (fields.length) return respond(400, { status: 'invalid', fields: [...new Set(fields)] })
+      const resources = getResources()
+      const store = resources.stores?.ledgerline
+      if (!store) return respond(503, { status: 'unavailable' })
+      const enquiries = new EnquiriesStore(store, { log })
+      let row
+      const { service } = serviceFrom(resources, current, log)
+      const ip = clientIp(request)
+      const rate = await timed(log, 'rate_limit', () => service.rateLimited('ledgerline', 'enquiry', ip || 'unknown'))
+      if (rate.limited) return respond(429, { status: 'rate_limited', retryAfterSeconds: rate.retryAfterSeconds })
+      const verified = await timed(log, 'turnstile_verify', () => service.verifyTurnstile({ token: values.token, remoteIp: ip, idempotencyKey: values.idempotencyKey, expectedHostnames: siteTurnstileHostnames(allowed) }))
+      if (!verified.ok) return respond(verified.reason === 'unavailable' ? 503 : 403, { status: verified.reason === 'unavailable' ? 'verification_unavailable' : 'verification_failed' })
+      try {
+        const result = await enquiries.insert({ site: 'ledgerline', source: 'homepage_popup', fullName: values.fullName, workEmail: values.workEmail, company: values.company, phoneNumber: values.phoneNumber, assignedTo: ENQUIRY_EMAIL, idempotencyKey: values.idempotencyKey })
+        row = result.rows?.[0]
+      } catch (err) {
+        if (!(err instanceof ConflictError)) throw err
+        row = await enquiries.byKey(values.idempotencyKey)
+        if (!row) throw err
+      }
+      if (!row) row = await enquiries.byKey(values.idempotencyKey)
+      if (!row) throw new Error('enquiry_persistence_unconfirmed')
+      if (row && row.email_status === 'pending') await publishEnquiryNotice(row, resources, log)
+      return respond(200, { status: 'received' })
+    } catch (err) {
+      log.error('v2_enquiry_error', { code: errorCode(err), site: 'ledgerline' })
+      return respond(500, { status: 'error' })
+    } finally {
+      log.info('v2_enquiry_stage', { site: 'ledgerline', stage: 'http_total', durationMs: Math.round(performance.now() - requestStarted) })
+    }
+  }
+}
+
+async function timed(log, stage, operation) {
+  const started = performance.now()
+  try { return await operation() }
+  finally { log.info('v2_enquiry_stage', { site: 'ledgerline', stage, durationMs: Math.round(performance.now() - started) }) }
+}
+
+async function publishEnquiryNotice(row, resources, log) {
+  if (typeof resources.enqueueEnquiryNotification !== 'function') {
+    log.warn('v2_enquiry_queue_unavailable', { site: 'ledgerline', status: row.email_status })
+    return false
+  }
+  try {
+    await timed(log, 'queue_publish', () => resources.enqueueEnquiryNotification(row.enquiry_id))
+    return true
+  } catch (err) {
+    // The SQL row is already durable. The recovery timer re-enqueues pending rows.
+    log.warn('v2_enquiry_queue_publish_failed', { site: 'ledgerline', code: errorCode(err) })
+    return false
+  }
+}
+
+/** Azure Storage Queue consumer; message payloads contain only an enquiry id. */
+export function makeV2EnquiryNotificationHandler(getResources, env = () => process.env) {
+  return async (message, context) => {
+    const log = createLogger(context)
+    const started = performance.now()
+    try {
+      const body = typeof message === 'string' ? JSON.parse(message) : message
+      const id = body?.enquiryId
+      if (!ENQUIRY_UUID.test(id || '')) throw new Error('invalid_enquiry_message')
+      const cfg = readV2Config(env())
+      const resources = getResources()
+      const repo = new EnquiriesStore(resources.stores?.ledgerline, { log })
+      const row = await repo.byId(id)
+      if (!row || row.email_status === 'sent' || row.email_status === 'unknown') return
+      const outcome = await sendEnquiryNotice(row, resources, cfg, log)
+      if (outcome.status === 'failed' && outcome.retryable) throw new Error('enquiry_notification_retryable')
+    } catch (err) {
+      log.error('v2_enquiry_notification_failed', { code: errorCode(err), site: 'ledgerline' })
+      throw err
+    } finally {
+      log.info('v2_enquiry_stage', { site: 'ledgerline', stage: 'notification_worker', durationMs: Math.round(performance.now() - started) })
+    }
+  }
+}
+
+/** Recovery for durable SQL rows whose queue publish failed or was lost. */
+export function makeV2EnquiryNotificationRecoveryHandler(getResources) {
+  return async (_timer, context) => {
+    const log = createLogger(context)
+    const started = performance.now()
+    try {
+      const resources = getResources()
+      const repo = new EnquiriesStore(resources.stores?.ledgerline, { log })
+      await repo.markStaleSendingUnknown()
+      const rows = await repo.pendingNotifications(20)
+      let queued = 0
+      for (const row of rows) {
+        if (await publishEnquiryNotice(row, resources, log)) queued++
+      }
+      log.info('v2_enquiry_recovery_complete', { site: 'ledgerline', count: rows.length, status: queued })
+    } catch (err) {
+      log.error('v2_enquiry_recovery_failed', { code: errorCode(err), site: 'ledgerline' })
+    } finally {
+      log.info('v2_enquiry_stage', { site: 'ledgerline', stage: 'recovery_total', durationMs: Math.round(performance.now() - started) })
+    }
+  }
+}
+
+/** Authenticated portal read and status update API. */
+export function makeV2StaffEnquiriesHandler(getResources, env = () => process.env) {
+  return async (request, context) => {
+    const log = createLogger(context)
+    try {
+      const cfg = readV2Config(env())
+      const denied = staffUnauthorized(request, cfg)
+      if (denied) return denied
+      const store = getResources().stores?.ledgerline
+      if (!store) return json(503, { status: 'unconfigured' })
+      const repo = new EnquiriesStore(store)
+      const url = new URL(request.url)
+      if (request.method === 'GET') {
+        const limit = Math.min(5000, Math.max(1, Number(url.searchParams.get('limit')) || 50))
+        const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+        const result = await repo.list({ status: url.searchParams.get('status') || '', from: url.searchParams.get('from') || '', to: url.searchParams.get('to') || '', search: (url.searchParams.get('search') || '').slice(0, 200), offset, limit })
+        return json(200, { status: 'ok', ...result, total: Number(result.summary?.total || 0) })
+      }
+      if (request.method === 'PATCH') {
+        const body = await request.json().catch(() => null)
+        if (!ENQUIRY_UUID.test(body?.enquiryId || '') || !['new','contacted','closed'].includes(body?.enquiryStatus)) return json(400, { status: 'invalid' })
+        const result = await repo.setStatus(body.enquiryId, body.enquiryStatus)
+        return result.rows?.[0] ? json(200, { status: 'ok', enquiry: result.rows[0] }) : json(404, { status: 'not_found' })
+      }
+      return json(405, { status: 'method_not_allowed' })
+    } catch (err) {
+      log.error('v2_staff_enquiries_error', { code: errorCode(err) })
+      return json(500, { status: 'error' })
+    }
+  }
+}
+
+export function makeV2StaffEnquiryRetryHandler(getResources, env = () => process.env) {
+  return async (request, context) => {
+    const log = createLogger(context)
+    try {
+      const cfg = readV2Config(env())
+      const denied = staffUnauthorized(request, cfg)
+      if (denied) return denied
+      const resources = getResources()
+      const id = request.params?.enquiryId || ''
+      if (!ENQUIRY_UUID.test(id)) return json(400, { status: 'invalid' })
+      const repo = new EnquiriesStore(resources.stores?.ledgerline)
+      const row = await repo.byId(id)
+      if (!row) return json(404, { status: 'not_found' })
+      if (row.email_status !== 'failed' || row.email_attempts >= 3) return json(409, { status: 'not_retryable' })
+      const outcome = await sendEnquiryNotice({ ...row, email_status: 'failed' }, resources, cfg, log)
+      return ['sent', 'unknown', 'failed'].includes(outcome.status)
+        ? json(200, { status: 'ok', emailStatus: outcome.status })
+        : json(409, { status: 'not_retryable' })
+    } catch (err) {
+      log.error('v2_enquiry_retry_error', { code: errorCode(err) })
+      return json(500, { status: 'error' })
+    }
   }
 }
 
