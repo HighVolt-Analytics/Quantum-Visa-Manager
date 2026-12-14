@@ -11,7 +11,6 @@ import Resources from '../content/Resources.html?raw'
 import Support from '../content/Support.html?raw'
 import BookDemo from '../content/BookDemo.html?raw'
 import Privacy from '../content/Privacy.html?raw'
-import Terms from '../content/Terms.html?raw'
 
 export const PAGES = [
   {
@@ -103,11 +102,5 @@ export const PAGES = [
     title: 'Privacy Policy — Quantum Visa Manager',
     description:
       'How High Volt Analytics collects, uses, stores and discloses personal information in connection with Quantum Visa Manager.',
-  },
-  {
-    path: '/terms',
-    html: Terms,
-    title: 'Terms of Use — Quantum Visa Manager',
-    description: 'Terms of use for the Quantum Visa Manager website.',
   },
 ]

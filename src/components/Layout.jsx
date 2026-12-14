@@ -18,7 +18,6 @@ const PAGE_KEYS = {
   '/support': 'support',
   '/book-demo': 'demo',
   '/privacy': 'legal',
-  '/terms': 'legal',
 }
 
 export default function Layout() {
