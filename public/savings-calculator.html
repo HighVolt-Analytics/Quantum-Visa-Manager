@@ -427,6 +427,26 @@ main{padding-top:27px}
   .promise p,.target,.print-detail,.note{font-size:.95rem}
   .print-detail,.note{margin-top:11px;color:var(--muted)}
 }
+.poc-cta{margin-top:20px;padding:28px;display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:32px;align-items:start}
+.poc-cta h2{font-size:clamp(1.7rem,2.4vw,2.2rem);letter-spacing:-.045em;line-height:1.12;color:var(--ink)}
+.poc-cta h2 span{display:block;color:var(--primary)}
+.poc-cta>div>p{margin-top:12px;max-width:42ch;color:var(--muted);font-size:1rem;line-height:1.5}
+.poc-form{display:grid;gap:12px}
+.poc-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.poc-form label{display:grid;gap:6px;color:var(--muted);font-size:.82rem;font-weight:700}
+.poc-form input{width:100%;min-height:44px;padding:0 12px;border:1px solid #dbe1ec;border-radius:10px;background:#fff;color:var(--ink);outline:0}
+.poc-form input:focus{border-color:#7a89f1;box-shadow:0 0 0 3px #455cf11a}
+.poc-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
+.poc-actions .btn,.poc-copy{border-radius:999px;min-height:44px;padding:10px 18px}
+.poc-copy{border:1px solid var(--line);background:#fff;color:var(--ink);font-weight:700}
+.poc-copy:hover{background:#f6f8fc}
+.poc-note{margin:2px 0 0;color:var(--muted);font-size:.86rem;line-height:1.45}
+.poc-note a{color:var(--primary);font-weight:700}
+.poc-error{margin:0;color:#ac372d;font-size:.875rem}
+@media(max-width:850px){
+  .poc-cta{grid-template-columns:1fr;gap:22px;padding:22px 19px}
+  .poc-pair{grid-template-columns:1fr}
+}
 
 </style></head><body><div id="app">
 <svg class="defs" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -562,6 +582,25 @@ main{padding-top:27px}
    </div>
  </section>
  <div class="note"><svg class="ic"><use href="#info"></use></svg><p id="estimate-note">Estimates value staff time before software fees. Actual cash savings depend on your costs. The 40% target excludes consultations and waiting for university or visa decisions.</p></div>
+ <section class="card poc-cta no-print" aria-labelledby="poc-title">
+  <div>
+   <h2 id="poc-title">Experience the value <span>before committing.</span></h2>
+   <p>We’ll validate these estimates within your own business over 14 days, at our expense. If the numbers make commercial sense, we move forward. If not, there’s no obligation.</p>
+  </div>
+  <form class="poc-form" id="poc-form" novalidate>
+   <div class="poc-pair">
+    <label>Your name<input id="poc-name" name="name" type="text" autocomplete="name" required></label>
+    <label>Company<input id="poc-company" name="company" type="text" autocomplete="organization" required></label>
+   </div>
+   <label>Work email<input id="poc-email" name="email" type="email" autocomplete="email" required></label>
+   <div class="poc-actions">
+    <button class="btn" type="submit">Request my proof of concept</button>
+    <button class="poc-copy" type="button" id="poc-copy">Copy my results</button>
+   </div>
+   <p class="poc-error" id="poc-error" role="alert" hidden></p>
+   <p class="poc-note">Your assessment is sent to sales@highvolt.tech from your own email app. Prefer to talk? <a href="/book-demo">Book a call</a>.</p>
+  </form>
+ </section>
  <p class="print-only print-detail" id="print-summary"></p>
 </main>
 <dialog id="monthly-modal" aria-labelledby="monthly-title"><form id="month-form" class="modal-content" novalidate="">
@@ -912,6 +951,22 @@ main{padding-top:27px}
   on('save-copy','click',()=>{hideMenu();download();});
   on('print','click',()=>{hideMenu();window.print();});
   on('copy','click',()=>{hideMenu();copy();});
+  on('poc-copy','click',()=>copy());
+  on('poc-form','submit',e=>{
+    e.preventDefault();
+    const name=get('poc-name').value.trim();
+    const company=get('poc-company').value.trim();
+    const email=get('poc-email').value.trim();
+    const error=get('poc-error');
+    if(!name||!company||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){
+      error.hidden=false;
+      error.textContent='Enter your name, company and a valid work email.';
+      return;
+    }
+    error.hidden=true;
+    const body=['Name: '+name,'Company: '+company,'Work email: '+email,'',message||''].join('\n');
+    window.location.href='mailto:sales@highvolt.tech?subject='+encodeURIComponent('Proof of concept request')+'&body='+encodeURIComponent(body);
+  });
   document.addEventListener('click',e=>{if(!e.target.closest('.export'))hideMenu();});
   document.addEventListener('focusin',e=>{if(!e.target.closest('.export'))hideMenu();});
   document.addEventListener('keydown',e=>{

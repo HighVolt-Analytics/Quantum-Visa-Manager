@@ -64,6 +64,17 @@ function BenefitIcon({ name }) {
   )
 }
 
+function ClickIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9.2 11.2V5.4a1.5 1.5 0 0 1 3 0v5.1" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M12.2 10.6V8.7a1.5 1.5 0 0 1 3 0v2.2" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M15.2 11.1V9.8a1.5 1.5 0 1 1 3 0v5.4c0 3-2.1 5.3-5.2 5.3h-.7c-2.2 0-3.7-.8-5-2.6L5.4 14.7a1.55 1.55 0 0 1 2.4-1.95L9.2 14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M16.8 4.2 18.4 2.6M19.6 6.4h2.2M16.6 8.6l1.5 1.4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 function FieldIcon({ name }) {
   if (name === 'user') {
     return (
@@ -219,14 +230,19 @@ export default function BookDemoEntry() {
             </p>
             <div className="demo-pop__offer">
               <a
-                className="demo-pop__save demo-pop__glass"
+                className="demo-pop__save"
                 href="/savings-calculator.html"
                 onClick={() => {
                   rememberDismissed()
                   setOpen(false)
                 }}
               >
-                Find Your Saving Opportunities
+                <span className="demo-pop__save-inner demo-pop__glass">
+                  <span className="demo-pop__save-icon" aria-hidden="true">
+                    <ClickIcon />
+                  </span>
+                  <span>Find Your Saving Opportunities</span>
+                </span>
               </a>
               <ul className="demo-pop__stats">
                 {BENEFITS.map((item) => (

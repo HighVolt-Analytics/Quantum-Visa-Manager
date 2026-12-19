@@ -86,7 +86,12 @@ import { mountHubGlobe } from './hubGlobe.js';
 
   /* --------------------------------------------------------------- Theme */
   function theme() {
-    document.documentElement.setAttribute('data-theme', 'dark');
+    let next = 'dark';
+    try {
+      const saved = localStorage.getItem('qvm-theme');
+      if (saved === 'light' || saved === 'dark') next = saved;
+    } catch { /* Keep the dark default if storage is blocked. */ }
+    document.documentElement.setAttribute('data-theme', next);
   }
 
   function chrome() {
