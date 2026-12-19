@@ -218,16 +218,16 @@ export default function BookDemoEntry() {
               Handle more visa applications, reduce administrative work and stay on top of critical deadlines.
             </p>
             <div className="demo-pop__offer">
-              <p className="demo-pop__promise demo-pop__glass">
-                <span className="demo-pop__mark" aria-hidden="true">
-                  <svg viewBox="0 0 24 24">
-                    <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                    <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                    <circle cx="12" cy="12" r="1.4" fill="currentColor" />
-                  </svg>
-                </span>
-                <span>Target measurable productivity improvements within 30 days.</span>
-              </p>
+              <a
+                className="demo-pop__save demo-pop__glass"
+                href="/savings-calculator.html"
+                onClick={() => {
+                  rememberDismissed()
+                  setOpen(false)
+                }}
+              >
+                Find Your Saving Opportunities
+              </a>
               <ul className="demo-pop__stats">
                 {BENEFITS.map((item) => (
                   <li key={item.label} className="demo-pop__glass">

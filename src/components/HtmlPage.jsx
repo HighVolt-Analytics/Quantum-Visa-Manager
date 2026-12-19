@@ -47,6 +47,8 @@ export default function HtmlPage({ html, title, description }) {
       if (!href || href.startsWith('http') || href.startsWith('mailto:') || href.startsWith('tel:')) return
       if (a.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
       if (href.startsWith('#')) return
+      // Static files in public/ (PDF, standalone HTML) must load in the browser.
+      if (/\.[a-z0-9]+(?:[?#]|$)/i.test(href)) return
       if (href.startsWith('/')) {
         e.preventDefault()
         navigate(href)
