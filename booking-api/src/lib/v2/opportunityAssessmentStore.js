@@ -20,15 +20,16 @@ export class OpportunityAssessmentStore {
       IF @lockResult < 0 BEGIN ROLLBACK; SELECT 'unavailable' AS result; RETURN; END;
       IF EXISTS (SELECT 1 FROM dbo.opportunity_assessments WITH (UPDLOCK, HOLDLOCK) WHERE idempotency_key=@idempotencyKey)
       BEGIN SELECT 'duplicate' AS result, * FROM dbo.opportunity_assessments WHERE idempotency_key=@idempotencyKey; COMMIT; RETURN; END;
-      IF (SELECT COUNT_BIG(1) FROM dbo.opportunity_assessments WHERE created_at >= @today) >= 20
+      IF (SELECT COUNT_BIG(1) FROM dbo.opportunity_assessments WHERE created_at >= @today) >= @globalDailyLimit
       BEGIN COMMIT; SELECT 'global_limit' AS result; RETURN; END;
-      IF (SELECT COUNT_BIG(1) FROM dbo.opportunity_assessments WITH (INDEX(ix_opportunity_assessments_recipient_day)) WHERE recipient_hash=@recipientHash AND created_at >= @today) >= 3
+      IF (SELECT COUNT_BIG(1) FROM dbo.opportunity_assessments WITH (INDEX(ix_opportunity_assessments_recipient_day)) WHERE recipient_hash=@recipientHash AND created_at >= @today) >= @recipientDailyLimit
       BEGIN COMMIT; SELECT 'recipient_limit' AS result; RETURN; END;
       INSERT dbo.opportunity_assessments (assessment_id,idempotency_key,full_name,company,work_email,recipient_hash,country,currency,model_version,snapshot_json)
       OUTPUT 'accepted' AS result, INSERTED.*
       VALUES (@assessmentId,@idempotencyKey,@fullName,@company,@workEmail,@recipientHash,@country,@currency,@modelVersion,@snapshotJson);
       COMMIT;`, {
       assessmentId: input.assessmentId, idempotencyKey: input.idempotencyKey,
+      globalDailyLimit: input.globalDailyLimit || 20, recipientDailyLimit: input.recipientDailyLimit || 3,
       fullName: input.fullName, company: input.company, workEmail: input.workEmail,
       recipientHash: emailKey(input.workEmail), country: input.snapshot.inputs.country,
       currency: input.snapshot.inputs.currency, modelVersion: input.snapshot.modelVersion,

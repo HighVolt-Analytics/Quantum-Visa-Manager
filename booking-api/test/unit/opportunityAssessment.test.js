@@ -102,8 +102,8 @@ test('SQL acceptance query serializes all instances and enforces global and reci
   const result = await store.create({ assessmentId: '11111111-1111-4111-8111-111111111111', idempotencyKey: '22222222-2222-4222-8222-222222222222', fullName: 'A', company: 'B', workEmail: 'a@example.com', snapshot: calculateOpportunity(input()) })
   assert.equal(result.result, 'global_limit')
   assert.match(statement, /sp_getapplock/)
-  assert.match(statement, /COUNT_BIG\(1\).*>= 20/s)
-  assert.match(statement, /recipient_hash=@recipientHash.*>= 3/s)
+  assert.match(statement, /COUNT_BIG\(1\).*>= @globalDailyLimit/s)
+  assert.match(statement, /recipient_hash=@recipientHash.*>= @recipientDailyLimit/s)
   assert.match(statement, /SYSUTCDATETIME/)
 })
 

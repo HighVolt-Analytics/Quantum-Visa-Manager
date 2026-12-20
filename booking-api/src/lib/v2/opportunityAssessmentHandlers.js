@@ -89,7 +89,16 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
       }
       const snapshot = calculateOpportunity(body.inputs)
       const repo = new OpportunityAssessmentStore(store, { log })
-      const created = await repo.create({ assessmentId: randomUUID(), idempotencyKey, fullName, company, workEmail, snapshot })
+      const boundedLimit = (name, fallback, max) => { const raw = Number(current[name]); return Number.isInteger(raw) && raw >= 1 && raw <= max ? raw : fallback }
+      const created = await repo.create({ assessmentId: randomUUID(), idempotencyKey, fullName, company, workEmail, snapshot,
+        globalDailyLimit: boundedLimit('LEDGERLINE_CALCULATOR_GLOBAL_DAILY_LIMIT', 20, 100),
+        recipientDailyLimit: boundedLimit('LEDGERLINE_CALCULATOR_RECIPIENT_DAILY_LIMIT', 3, 10) })
+      if (created.result === 'duplicate') {
+        let prior
+        try { prior = JSON.parse(created.row.snapshot_json) } catch { return respond(503, { status: 'unavailable' }) }
+        const same = created.row.full_name === fullName && created.row.company === company && created.row.work_email === workEmail && JSON.stringify(prior.inputs) === JSON.stringify(snapshot.inputs)
+        if (!same) return respond(409, { status: 'idempotency_conflict' })
+      }
       if (created.result === 'global_limit') return respond(429, { status: 'daily_limit' })
       if (created.result === 'recipient_limit') return respond(429, { status: 'recipient_limit' })
       if (created.result === 'unavailable') return respond(503, { status: 'unavailable' })
@@ -168,11 +177,8 @@ export async function processOpportunityAssessmentMessage(message, resources, en
     pdf = await generateOpportunityAssessmentPdf({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
     log.info('v2_opportunity_assessment_stage', { stage: 'pdf_generation', durationMs: Math.round(pdf.durationMs), bytes: pdf.bytes, rssDeltaBytes: pdf.rssDeltaBytes })
   } catch (err) {
-    for (const [claim, recipient] of [[customerClaim, 'customer'], [arupClaim, 'arup']]) {
-      if (claim) await repo.setOutcome(row.assessment_id, recipient, 'failed', true).catch(() => {})
-    }
     log.warn('v2_opportunity_assessment_pdf_failed', { code: errorCode(err) })
-    return
+    throw new Error('assessment_pdf_generation_failed')
   }
   const sender = readV2Config(env).notifySender
   const customerClaim = await repo.claim(row.assessment_id, 'customer')
