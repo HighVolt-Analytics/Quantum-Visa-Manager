@@ -10,9 +10,11 @@ The calculator submission and five minute notification recovery timer already en
 
 The worker now accepts that exact three-field schema. Ordinary `{ "enquiryId": "..." }` messages remain on the existing enquiry path. When calculator processing is disabled or the emergency stop is set, the worker acknowledges a calculator message without sending mail. The accepted assessment remains in SQL as pending, and the existing recovery timer can enqueue it after processing is enabled. Ordinary enquiry recovery remains active in either state.
 
-Calculator notifications use the versioned `ledgerline-executive-html-v1` renderer. The customer and Arup receive distinct Graph messages with `body.contentType = HTML`. There are no attachments and no worker PDF generation. The authenticated staff PDF endpoint and historical PDF generator remain in place. Rendering uses the assessment snapshot saved at acceptance; it does not recalculate historical input values. No SQL migration is needed.
+Calculator notifications use the versioned `ledgerline-executive-html-v2` renderer. The customer and Arup receive distinct Graph messages with `body.contentType = HTML`. There are no attachments and no worker PDF generation. The authenticated staff PDF endpoint and historical PDF generator remain in place. Rendering uses the assessment snapshot saved at acceptance; it does not recalculate historical input values. New snapshots retain `reportTemplateVersion` from the PDF generator, and legacy snapshots continue to regenerate through the existing PDF code. No SQL migration is needed.
 
-Links in the email use the existing calculator booking destination `https://www.quantumledgerline.com/book-demo` and internal portal `https://webdeployment.highvolt.tech`. The customer variant contains no portal link or internal lead fields. Both variants retain the original model assumptions and disclaimers.
+The HTML maps values directly from `calculateOpportunity`: monthly and annual current/projected costs, gross value, subscription, net opportunity, ROI, cost reduction, hours, days, FTE, waiting periods and sensitivity values. It rejects missing, non-finite or unsupported financial values instead of formatting a fallback zero. Links in the email use the existing calculator booking destination `https://www.quantumledgerline.com/book-demo` and internal portal `https://webdeployment.highvolt.tech`. The customer variant contains no portal link or internal lead fields. Both variants retain the original model assumptions and disclaimers.
+
+The safe operational logger allowlist includes `templateVersion`. It does not allow customer names, company names, email addresses, assessment snapshots, HTML, tokens or arbitrary fields. Snapshot parsing, snapshot validation, subject construction and deterministic rendering are all inside the recipient-specific render failure handler; a malformed snapshot marks that recipient failed and does not stop the other recipient from being claimed and processed.
 
 ## Local validation
 
@@ -27,18 +29,20 @@ npm run visual:assessment-email
 
 The visual script uses Chrome DevTools device emulation at 1440, 768, 640, 430, 375 and 320 px, saves full-page PNGs beside the sample HTML, and fails if the document scroll width exceeds the emulated viewport. Chromium screenshots establish browser layout only; they do not prove exact rendering in Outlook desktop, Gmail, or other mail clients. External links and Graph delivery were not contacted by these preview commands.
 
+The refreshed HTML previews and screenshots are synthetic. Both preview HTML files are under 80 KB (customer 39,328 bytes; Arup 36,103 bytes). The browser script rendered both variants at 1440, 768, 640, 430, 375 and 320 px with no measured horizontal overflow. Screenshots are saved as `<audience>-assessment-<width>.png`; `screenshots.json` contains the viewport and document-width checks. The synthetic sample snapshots include the PDF report template version.
+
 The measured local Node benchmark (`node scripts/benchmark-assessment-email.mjs`, 1,000 synthetic renders) recorded:
 
 | Measurement | Result |
 | --- | ---: |
-| Median render duration | 1.572 ms |
-| p95 render duration | 2.342 ms |
-| Maximum observed duration | 17.432 ms |
-| Largest HTML body | 33,420 bytes |
-| Largest Graph JSON request body | 34,314 bytes |
-| Node process RSS change across the benchmark | 62,529,536 bytes (about 59.6 MiB) |
+| Median render duration | 2.406 ms |
+| p95 render duration | 3.321 ms |
+| Maximum observed duration | 19.189 ms |
+| Largest HTML body | 39,328 bytes |
+| Largest Graph JSON request body | 40,666 bytes |
+| Node process RSS change across the benchmark | 72,142,848 bytes (about 68.8 MiB) |
 
-RSS is process-level change across a loop of 1,000 renders, not a per-render allocation measurement. Runtime and memory will vary by Function host and load. Neither Graph, SQL nor Azure billing was exercised by this benchmark.
+RSS is process-level change across a loop of 1,000 renders, not a per-render allocation measurement. Runtime and memory will vary by Function host and load. Neither Graph nor Azure billing was exercised by this benchmark. The SQL and full Azurite suites were run locally against an isolated disposable SQL database and the integration runner's own Azurite instance: SQL 11/11 and full integration 17/17 passed. The SQL test seeded synthetic content and invoked the actual queue entry point with the same three-field recovery message contract and mocked Graph delivery; two independent HTML sends and both SQL status timestamps were verified. The production assessment row and production queue were not accessed.
 
 ## Consumption model
 
@@ -99,7 +103,7 @@ Keep the emergency stop enabled until the prior package is live and its health a
 
 ## Production activation evidence still needed
 
-- Read-only confirmation that the existing managed identity can send as `support@highvolt.tech` under current Exchange application authorization.
+- The user has confirmed existing Exchange managed identity Application Mail.Send authorization is in scope for `support@highvolt.tech` and out of scope for Arup's mailbox. No permission change is proposed. A controlled production send remains an activation check.
 - Approved external-recipient delivery and HTML compatibility evidence for customer mail.
 - Live values and ownership for the Function processing flags and the configured `BOOKINGS_PORTAL_BASE_URL` deployment state.
 - Azure billing meter prices and remaining shared allowances for the target region and billing account.

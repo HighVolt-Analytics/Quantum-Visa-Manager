@@ -4,7 +4,7 @@ import test from 'node:test'
 import { GraphError } from '../../src/lib/graph.js'
 import { calculateOpportunity, validateCalculatorInputs } from '../../src/lib/v2/calculatorModel.js'
 import { graphClient, makeV2EnquiryNotificationHandler, serviceFrom } from '../../src/lib/v2/handlers.js'
-import { ASSESSMENT_PDF_SECTIONS, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
+import { ASSESSMENT_PDF_SECTIONS, ASSESSMENT_PDF_TEMPLATE_VERSION, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
 import { boundedCalculatorLimit, makeCalculatorAssessmentPdfHandler, makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
 import { OpportunityAssessmentStore } from '../../src/lib/v2/opportunityAssessmentStore.js'
 import { ASSESSMENT_HTML_TEMPLATE_VERSION, renderOpportunityAssessmentEmail } from '../../src/lib/v2/opportunityAssessmentEmail.js'
@@ -42,7 +42,11 @@ test('HTML renderer covers all markets, five report sections, safe text and boun
         audience: 'customer', customer: { full_name: '<script>alert(1)</script> & Co' }, snapshot,
         assessmentId: '11111111-1111-4111-8111-111111111111', receivedAt: '2026-12-20T00:00:00Z',
       })
-      for (const section of ['01 · Financial value', '02 · Employee well-being &amp; empowerment', '03 · Finance excellence', '04 · The cost of waiting', '05 · From opportunity to outcome']) assert.ok(html.includes(section), section)
+      const locale = { AU: 'en-AU', US: 'en-US', SG: 'en-SG', IN: 'en-IN' }[country]
+      assert.ok(html.includes(snapshot.inputs.currency), `${country} currency label`)
+      assert.ok(html.includes(new Intl.NumberFormat(locale, { style: 'currency', currency: snapshot.inputs.currency, maximumFractionDigits: 0 }).format(snapshot.metrics.annual.net)), `${country} saved annual net value`)
+      assert.ok(html.includes(`${snapshot.metrics.annual.days.toLocaleString('en')} days`), `${country} saved annual days`)
+      for (const section of ['01 | Financial value', '02 | Employee well-being and empowerment', '03 | Finance excellence', '04 | The cost of waiting', '05 | From opportunity to outcome']) assert.ok(html.includes(section), section)
       assert.match(html, /AI should remove the burden of repetitive work, not the value of the employee\./)
       assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; Co/)
       assert.doesNotMatch(html, /<script>/i)
@@ -63,6 +67,14 @@ test('HTML renderer covers all markets, five report sections, safe text and boun
   assert.match(internal, /webdeployment\.highvolt\.tech/)
   assert.match(internal, /Country \/ currency/)
   assert.match(internal, /Potential ROI/)
+})
+
+test('HTML renderer rejects absent and invalid financial model values instead of substituting zero', () => {
+  const snapshot = calculateOpportunity(input())
+  const render = (data) => renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot: data, assessmentId: 'id', receivedAt: '' })
+  assert.throws(() => render({ ...snapshot, metrics: { ...snapshot.metrics, annual: { ...snapshot.metrics.annual, net: undefined } } }), /assessment_snapshot_invalid/)
+  assert.throws(() => render({ ...snapshot, metrics: { ...snapshot.metrics, net: Number.NaN } }), /assessment_snapshot_invalid/)
+  assert.throws(() => render({ ...snapshot, inputs: { ...snapshot.inputs, currency: 'XYZ' } }), /assessment_snapshot_invalid/)
 })
 
 test('Graph mail client emits HTML body and no attachment property for assessment messages', async () => {
@@ -102,6 +114,19 @@ test('HTML rendering failure is recorded as terminal and sends no partial messag
   await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: id }, { stores: { ledgerline: store }, mail: { async sendMail() { sends++ } } }, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info() {}, warn() {}, error() {} })
   assert.equal(sends, 0)
   assert.equal(row.customer_email_status, 'failed')
+})
+
+test('malformed customer snapshot is contained and the independent Arup recipient is still processed', async () => {
+  const id = '44444444-4444-4444-8444-444444444445'
+  const row = { assessment_id: id, full_name: 'Synthetic Customer', company: 'Synthetic Co', work_email: 'synthetic@example.test', snapshot_json: '{broken', created_at: new Date().toISOString(), customer_email_status: 'pending', customer_email_attempts: 0, arup_email_status: 'pending', arup_email_attempts: 0 }
+  const sent = []
+  const store = { async query({ statements }) { const sql = statements[0].sql; const params = statements[0].params || {}; if (sql.includes('SELECT TOP (1) *')) return { rows: [structuredClone(row)] }; if (sql.includes("SET customer_email_status='sending'")) { row.customer_email_status = 'sending'; row.customer_email_attempts++; return { rows: [structuredClone(row)] } }; if (sql.includes('SET customer_email_status=@status')) { row.customer_email_status = params.status; return { rows: [] } }; if (sql.includes("SET arup_email_status='sending'")) { row.arup_email_status = 'sending'; row.arup_email_attempts++; return { rows: [structuredClone(row)] } }; if (sql.includes('SET arup_email_status=@status')) { row.arup_email_status = params.status; return { rows: [] } }; return { rows: [] } } }
+  await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: id }, { stores: { ledgerline: store }, mail: { async sendMail(message) { sent.push(message.to) } } }, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info() {}, warn() {}, error() {} })
+  assert.equal(row.customer_email_status, 'failed')
+  assert.equal(row.arup_email_status, 'failed')
+  assert.deepEqual(sent, [])
+  assert.equal(row.customer_email_attempts, 1)
+  assert.equal(row.arup_email_attempts, 1)
 })
 
 test('branded PDF includes complete sections through 05 and remains under 1 MB', async () => {
@@ -164,8 +189,8 @@ test('worker sends independent versioned HTML reports and preserves ambiguous ou
   assert.match(sent[1].subject, /Proof of Concept Enquiry \| Example Company \|/)
   assert.equal(Object.hasOwn(sent[0], 'attachments'), false)
   assert.equal(Object.hasOwn(sent[1], 'attachments'), false)
-  assert.match(sent[0].body, /01 · Financial value/)
-  assert.match(sent[0].body, /05 · From opportunity to outcome/)
+  assert.match(sent[0].body, /01 \| Financial value/)
+  assert.match(sent[0].body, /05 \| From opportunity to outcome/)
   assert.match(sent[1].body, /Internal lead intelligence/)
   assert.equal(row.customer_email_status, 'unknown')
   assert.equal(row.arup_email_status, 'unknown', 'Graph accepted but SQL status update failed')
@@ -268,6 +293,7 @@ test('submission recalculates on the server and publishes a versioned message', 
   const response = await handler(request, { log() {}, warn() {}, error() {} })
   assert.equal(response.status, 202)
   assert.ok(Math.abs(savedSnapshot.metrics.annual.net - 39000) < 1e-8)
+  assert.equal(savedSnapshot.reportTemplateVersion, ASSESSMENT_PDF_TEMPLATE_VERSION)
   assert.equal(messages.length, 1)
   assert.deepEqual(messages[0], { type: 'opportunity_assessment', version: 1, assessmentId: response.jsonBody.assessmentId })
 })

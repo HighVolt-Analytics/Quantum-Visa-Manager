@@ -6,7 +6,7 @@ import { createLogger, errorCode } from '../log.js'
 import { TURNSTILE_ERROR_CODES } from '../turnstile.js'
 import { publicWriteGate, readV2Config, siteTurnstileHostnames } from './config.js'
 import { calculateOpportunity, validateCalculatorInputs } from './calculatorModel.js'
-import { generateOpportunityAssessmentPdf } from './opportunityAssessmentPdf.js'
+import { ASSESSMENT_PDF_TEMPLATE_VERSION, generateOpportunityAssessmentPdf } from './opportunityAssessmentPdf.js'
 import { ASSESSMENT_HTML_TEMPLATE_VERSION, renderOpportunityAssessmentEmail } from './opportunityAssessmentEmail.js'
 import { OpportunityAssessmentStore } from './opportunityAssessmentStore.js'
 
@@ -115,7 +115,7 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
       } else {
         return respond(503, { status: 'verification_unavailable' })
       }
-      const snapshot = calculateOpportunity(body.inputs)
+      const snapshot = { ...calculateOpportunity(body.inputs), reportTemplateVersion: ASSESSMENT_PDF_TEMPLATE_VERSION }
       const repo = new OpportunityAssessmentStore(store, { log })
       const created = await repo.create({ assessmentId: randomUUID(), idempotencyKey, fullName, company, workEmail, snapshot,
         globalDailyLimit: boundedCalculatorLimit(current.LEDGERLINE_CALCULATOR_GLOBAL_DAILY_LIMIT, 20, 100),
@@ -149,13 +149,14 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
 async function sendClaimedRecipient({ claimed, recipient, repo, resources, sender, log }) {
   const key = recipient === 'customer' ? 'customer' : 'arup'
   const to = key === 'customer' ? claimed.work_email : INTERNAL_RECIPIENT
-  const snapshot = JSON.parse(claimed.snapshot_json)
-  const subject = key === 'customer'
-    ? `Your Quantum LedgerLine Executive Opportunity Assessment | ${claimed.company}`
-    : `New LedgerLine Proof of Concept Enquiry | ${claimed.company} | ${new Intl.NumberFormat('en', { style: 'currency', currency: snapshot.inputs.currency, maximumFractionDigits: 0 }).format(snapshot.metrics.annual.net)}`
+  let subject
   let body
   const renderStarted = performance.now()
   try {
+    const snapshot = JSON.parse(claimed.snapshot_json)
+    subject = key === 'customer'
+      ? `Your Quantum LedgerLine Executive Opportunity Assessment | ${claimed.company}`
+      : `New LedgerLine Proof of Concept Enquiry | ${claimed.company} | ${new Intl.NumberFormat('en', { style: 'currency', currency: snapshot.inputs.currency, maximumFractionDigits: 0 }).format(snapshot.metrics.annual.net)}`
     body = renderOpportunityAssessmentEmail({ audience: key, customer: claimed, snapshot, assessmentId: claimed.assessment_id, receivedAt: claimed.created_at || '' })
   } catch (err) {
     await repo.setOutcome(claimed.assessment_id, key, 'failed', false).catch(() => {})
