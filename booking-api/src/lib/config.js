@@ -24,6 +24,8 @@ export const RATE_LIMITS = Object.freeze({
   enquiry: { limit: 5, windowMs: 60 * 60 * 1000 },
   // Calculator requests share this fixed-window Table Storage limiter; the global/day and recipient/day ceilings are SQL-atomic.
   'opportunity-calculator': { limit: 10, windowMs: 60 * 60 * 1000 },
+  'calculator-pdf-global': { limit: 30, windowMs: 60 * 60 * 1000 },
+  'calculator-pdf-user': { limit: 5, windowMs: 60 * 60 * 1000 },
 })
 
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([

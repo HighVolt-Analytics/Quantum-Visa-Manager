@@ -98,7 +98,7 @@ app.http('v2StaffCalculatorAssessmentPdf', {
   methods: ['GET'],
   authLevel: 'anonymous',
   route: 'v2/staff/calculator-assessments/{assessmentId}/pdf',
-  handler: makeCalculatorAssessmentPdfHandler(resources),
+  handler: makeCalculatorAssessmentPdfHandler(resources, () => process.env, { serviceFactory: (r, e, log) => serviceFrom(r, e, log).service }),
 })
 
 app.http('v2StaffEnquiries', {

@@ -12,7 +12,8 @@
     "lint": "eslint .",
     "check": "node scripts/check-syntax.mjs",
     "test": "node --test \"test/unit/**/*.test.js\"",
-    "test:integration": "node --test --test-concurrency=1 \"test/integration/**/*.test.js\""
+    "test:integration": "node --test --test-concurrency=1 \"test/integration/**/*.test.js\"",
+    "test:sql": "node --test --test-concurrency=1 --test-name-pattern=SQL \"test/integration/opportunityAssessmentSql.test.js\""
   },
   "dependencies": {
     "@azure/data-tables": "^13.3.2",

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { GraphError } from '../../src/lib/graph.js'
 import { calculateOpportunity, validateCalculatorInputs } from '../../src/lib/v2/calculatorModel.js'
 import { ASSESSMENT_PDF_SECTIONS, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
-import { makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
+import { makeCalculatorAssessmentPdfHandler, makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
 import { OpportunityAssessmentStore } from '../../src/lib/v2/opportunityAssessmentStore.js'
 
 const input = (country = 'AU', invoices = 1000) => ({ country, currency: { AU: 'AUD', US: 'USD', SG: 'SGD', IN: 'INR' }[country], invoices, minutes: 10, cost: { AU: 4800, US: 6000, SG: 5500, IN: 30000 }[country], reduction: 80, delay: 6 })
@@ -94,6 +94,19 @@ test('public calculator feature is disabled by default before dependencies are u
   const response = await handler(new Request('https://function.test/api/v2/calculator/assessments', { method: 'POST', body: '{}' }), { log() {}, warn() {}, error() {} })
   assert.equal(response.status, 404)
   assert.equal(response.jsonBody.status, 'disabled')
+})
+
+test('PDF retrieval requires staff auth and applies per-user and global request limits', async () => {
+  let calls = 0
+  const env = () => ({ BOOKINGS_PORTAL_API_TOKEN: 'staff-token' })
+  const getResources = () => ({ stores: { ledgerline: { async query() { calls++; return { rows: [] } } } } })
+  const limited = makeCalculatorAssessmentPdfHandler(getResources, env, { serviceFactory: () => ({ rateLimited: async (_site, scope) => ({ limited: scope.endsWith('global'), retryAfterSeconds: 30 }) }) })
+  const makeRequest = (headers = {}) => Object.assign(new Request('https://f.test/pdf', { headers }), { params: { assessmentId: '11111111-1111-4111-8111-111111111111' } })
+  const noAuth = await limited(makeRequest())
+  assert.equal(noAuth.status, 401)
+  const repeated = await limited(makeRequest({ authorization: 'Bearer staff-token' }))
+  assert.equal(repeated.status, 429)
+  assert.equal(calls, 0)
 })
 
 test('SQL acceptance query serializes all instances and enforces global and recipient UTC-day ceilings', async () => {

@@ -67,3 +67,18 @@ Use the complete formula: `FlexCost = max(0, executions - sharedFreeExecutions) 
 ## Remaining prerequisites
 
 This continuation still needs real isolated SQL integration execution, actual per-user staff identity support for PDF retrieval limits, production meter confirmation, and Azure Monitor values for worker duration, queue polling, telemetry, bandwidth and NAT. No new fixed-cost service is proposed.
+
+## Executable isolated SQL suite
+
+`test/integration/opportunityAssessmentSql.test.js` uses the real `OpportunityAssessmentStore` against SQL Server, applies the migration, and checks concurrent 20/day and 3/recipient enforcement, duplicate idempotency replay, application-lock presence, transaction rollback, and concurrent recipient claims. It is **prepared but not run** because no SQL engine is available. It requires a fresh isolated database named e.g. `highvolt_phase3_test`; it must never target production.
+
+PowerShell commands after Docker Desktop is repaired and a disposable SQL Server is running:
+
+```powershell
+cd C:\Users\Welcome\.codex\worktrees\phase2-qvm\booking-api
+$env:PHASE3_SQL_TEST_CONNECTION_STRING = 'Server=localhost,1433;Database=highvolt_phase3_test;User Id=sa;Password=<local-test-password>;Encrypt=False;TrustServerCertificate=True'
+npm run test:sql
+Remove-Item Env:PHASE3_SQL_TEST_CONNECTION_STRING
+```
+
+Use a local-only secret; do not put it in shell history in a shared environment. The suite checks the database name before applying the migration and deletes its test rows. It has not been executed, so transaction and lock semantics are not certified yet.

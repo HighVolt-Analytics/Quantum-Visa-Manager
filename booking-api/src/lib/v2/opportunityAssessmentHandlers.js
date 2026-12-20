@@ -5,12 +5,14 @@ import { clientIp, corsPreflight, json } from '../http.js'
 import { createLogger, errorCode } from '../log.js'
 import { publicWriteGate, readV2Config, siteTurnstileHostnames } from './config.js'
 import { calculateOpportunity, validateCalculatorInputs } from './calculatorModel.js'
-import { generateOpportunityAssessmentPdf } from './opportunityAssessmentPdf.js'
+import { ASSESSMENT_PDF_TEMPLATE_VERSION, generateOpportunityAssessmentPdf } from './opportunityAssessmentPdf.js'
 import { OpportunityAssessmentStore } from './opportunityAssessmentStore.js'
 
 const INTERNAL_RECIPIENT = 'arup@highvolt.tech'
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+let activePdfGenerations = 0
+const MAX_ACTIVE_PDF_GENERATIONS = 2
 async function readBoundedBody(request, maxBytes) {
   if (!request.body) return ''
   const reader = request.body.getReader()
@@ -87,7 +89,7 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
       } else {
         return respond(503, { status: 'verification_unavailable' })
       }
-      const snapshot = calculateOpportunity(body.inputs)
+      const snapshot = { ...calculateOpportunity(body.inputs), reportTemplateVersion: ASSESSMENT_PDF_TEMPLATE_VERSION }
       const repo = new OpportunityAssessmentStore(store, { log })
       const boundedLimit = (name, fallback, max) => { const raw = Number(current[name]); return Number.isInteger(raw) && raw >= 1 && raw <= max ? raw : fallback }
       const created = await repo.create({ assessmentId: randomUUID(), idempotencyKey, fullName, company, workEmail, snapshot,
@@ -206,19 +208,30 @@ export function makeCalculatorAssessmentListHandler(getResources, env = () => pr
   }
 }
 
-export function makeCalculatorAssessmentPdfHandler(getResources, env = () => process.env, { pdfGenerator = generateOpportunityAssessmentPdf } = {}) {
+export function makeCalculatorAssessmentPdfHandler(getResources, env = () => process.env, { pdfGenerator = generateOpportunityAssessmentPdf, serviceFactory } = {}) {
   return async (request) => {
     const cfg = readV2Config(env())
     const denied = staffUnauthorized(request, cfg)
     if (denied) return denied
     const id = request.params?.assessmentId || ''
     if (!UUID_RE.test(id)) return json(400, { status: 'invalid' })
+    const token = (request.headers.get('authorization') || '').slice(7)
+    const resources = getResources()
+    const service = serviceFactory?.(resources, env(), createLogger())
+    if (service) {
+      const user = await service.rateLimited('ledgerline', 'calculator-pdf-user', token)
+      const global = await service.rateLimited('ledgerline', 'calculator-pdf-global', 'global')
+      if (user.limited || global.limited) return json(429, { status: 'rate_limited' }, { 'Retry-After': String(Math.max(user.retryAfterSeconds || 0, global.retryAfterSeconds || 0)) })
+    }
+    if (activePdfGenerations >= MAX_ACTIVE_PDF_GENERATIONS) return json(429, { status: 'busy' })
+    activePdfGenerations++
     try {
-      const row = await new OpportunityAssessmentStore(getResources().stores?.ledgerline).byId(id)
+      const row = await new OpportunityAssessmentStore(resources.stores?.ledgerline).byId(id)
       if (!row) return json(404, { status: 'not_found' })
       const generated = await pdfGenerator({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
       return new Response(generated.buffer, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="LedgerLine-Assessment-${row.assessment_id}.pdf"`, 'Content-Length': String(generated.bytes), 'Cache-Control': 'private, no-store' } })
-    } catch (err) { return json(500, { status: errorCode(err) }) }
+    } catch { return json(500, { status: 'error' }) }
+    finally { activePdfGenerations-- }
   }
 }
 
