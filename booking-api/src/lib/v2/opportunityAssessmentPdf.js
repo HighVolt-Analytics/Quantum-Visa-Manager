@@ -2,6 +2,7 @@ import PDFDocument from 'pdfkit'
 import { CALCULATOR_CONFIG } from './calculatorModel.js'
 
 export const MAX_ASSESSMENT_PDF_BYTES = 1024 * 1024
+export const ASSESSMENT_PDF_TEMPLATE_VERSION = 'ledgerline-assessment-v1'
 export const ASSESSMENT_PDF_SECTIONS = Object.freeze([
   'Your business today',
   '01 Financial value',
@@ -37,7 +38,7 @@ function card(doc, x, y, width, label, value, accent = false) {
 /** Generate a deterministic branded PDF from the immutable calculated snapshot. */
 export async function generateOpportunityAssessmentPdf({ customer, snapshot, assessmentId, now = new Date() }) {
   const country = CALCULATOR_CONFIG.countries[snapshot?.inputs?.country]
-  if (!country || snapshot.modelVersion !== 'ledgerline-opportunity-v1') throw new Error('assessment_snapshot_unsupported')
+  if (!country || snapshot.modelVersion !== 'ledgerline-opportunity-v1' || (snapshot.reportTemplateVersion && snapshot.reportTemplateVersion !== ASSESSMENT_PDF_TEMPLATE_VERSION)) throw new Error('assessment_snapshot_unsupported')
   const started = process.hrtime.bigint()
   const beforeRss = process.memoryUsage().rss
   const doc = new PDFDocument({ size: 'A4', margins: { top: 46, bottom: 46, left: 48, right: 48 }, compress: false, info: { Title: `Quantum LedgerLine Opportunity Assessment - ${customer.company}`, Author: 'High Volt Analytics', Subject: 'Illustrative opportunity calculator assessment' } })
