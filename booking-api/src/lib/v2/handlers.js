@@ -2,7 +2,7 @@ import { GraphError } from '../graph.js'
 import { clientIp, corsPreflight, json, originAllowed, withAllowedOriginCors } from '../http.js'
 import { createLogger, errorCode } from '../log.js'
 import { NOTE_PROPERTY_ID, readConfig } from '../config.js'
-import { verifyTurnstile } from '../turnstile.js'
+import { TURNSTILE_ACTION_NAMES, verifyTurnstile } from '../turnstile.js'
 import { publicWriteGate, readV2Config } from './config.js'
 import { deriveMarket } from './market.js'
 import { readMicrosoftBookings } from './microsoftBookings.js'
@@ -413,6 +413,11 @@ export function serviceFrom(resources, env, log) {
         secret: v1.turnstileSecret,
         expectedHostnames: args.expectedHostnames || [],
         expectedAction: v1.turnstileAction,
+        // Existing calculator tabs can keep a pre-hotfix widget action alive
+        // until they reload. Keep this legacy compatibility calculator-only.
+        expectedActions: args.calculator === true && TURNSTILE_ACTION_NAMES.has(v1.turnstileAction)
+          ? [...new Set([v1.turnstileAction, 'opportunity_assessment'])]
+          : undefined,
       }),
     }),
   }

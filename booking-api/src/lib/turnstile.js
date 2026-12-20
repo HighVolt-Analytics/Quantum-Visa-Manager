@@ -8,6 +8,12 @@ export const TURNSTILE_ERROR_CODES = new Set([
   'timeout-or-duplicate',
   'internal-error',
 ])
+export const TURNSTILE_ACTION_NAMES = new Set(['book_demo', 'opportunity_assessment'])
+
+function actionName(value) {
+  if (typeof value !== 'string' || !value) return 'missing'
+  return TURNSTILE_ACTION_NAMES.has(value) ? value : 'unknown'
+}
 
 function diagnostics(data, expectedHostnames, expectedAction) {
   const hostnames = Array.isArray(expectedHostnames) ? expectedHostnames : []
@@ -18,6 +24,8 @@ function diagnostics(data, expectedHostnames, expectedAction) {
     errorCodes: [...new Set(errorCodes)],
     hostnameMatched: data && hostnames.length ? hostnames.includes(data.hostname) : 'unknown',
     actionMatched: data && expectedAction ? data.action === expectedAction : 'unknown',
+    expectedAction: actionName(expectedAction),
+    receivedAction: actionName(data?.action),
   }
 }
 
@@ -38,6 +46,7 @@ export async function verifyTurnstile({
   secret,
   expectedHostnames = [],
   expectedAction = '',
+  expectedActions,
   fetchImpl = fetch,
   timeoutMs = 5000,
 }) {
@@ -63,6 +72,11 @@ export async function verifyTurnstile({
   }
   if (data.success !== true) return failure('rejected', data, expectedHostnames, expectedAction)
   if (expectedHostnames.length && !expectedHostnames.includes(data.hostname)) return failure('hostname', data, expectedHostnames, expectedAction)
-  if (expectedAction && data.action !== expectedAction) return failure('action', data, expectedHostnames, expectedAction)
+  const acceptedActions = Array.isArray(expectedActions)
+    ? expectedActions.filter((action) => typeof action === 'string' && TURNSTILE_ACTION_NAMES.has(action))
+    : []
+  if (acceptedActions.length ? !acceptedActions.includes(data.action) : expectedAction && data.action !== expectedAction) {
+    return failure('action', data, expectedHostnames, expectedAction)
+  }
   return { ok: true }
 }
