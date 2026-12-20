@@ -3,72 +3,72 @@
     "file": "customer-assessment",
     "viewport": 1440,
     "documentWidth": 1425,
-    "height": 5407
+    "height": 5432
   },
   {
     "file": "customer-assessment",
     "viewport": 768,
     "documentWidth": 753,
-    "height": 5407
+    "height": 5432
   },
   {
     "file": "customer-assessment",
     "viewport": 640,
     "documentWidth": 640,
-    "height": 5275
+    "height": 5300
   },
   {
     "file": "customer-assessment",
     "viewport": 430,
     "documentWidth": 430,
-    "height": 6055
+    "height": 6080
   },
   {
     "file": "customer-assessment",
     "viewport": 375,
     "documentWidth": 375,
-    "height": 6588
+    "height": 6631
   },
   {
     "file": "customer-assessment",
     "viewport": 320,
     "documentWidth": 320,
-    "height": 7633
+    "height": 7667
   },
   {
     "file": "arup-assessment",
     "viewport": 1440,
     "documentWidth": 1425,
-    "height": 5070
+    "height": 5096
   },
   {
     "file": "arup-assessment",
     "viewport": 768,
     "documentWidth": 753,
-    "height": 5070
+    "height": 5096
   },
   {
     "file": "arup-assessment",
     "viewport": 640,
     "documentWidth": 640,
-    "height": 4959
+    "height": 4984
   },
   {
     "file": "arup-assessment",
     "viewport": 430,
     "documentWidth": 430,
-    "height": 5701
+    "height": 5727
   },
   {
     "file": "arup-assessment",
     "viewport": 375,
     "documentWidth": 375,
-    "height": 6151
+    "height": 6195
   },
   {
     "file": "arup-assessment",
     "viewport": 320,
     "documentWidth": 320,
-    "height": 7172
+    "height": 7206
   }
 ]

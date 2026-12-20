@@ -7,7 +7,7 @@ import { graphClient, makeV2EnquiryNotificationHandler, serviceFrom } from '../.
 import { ASSESSMENT_PDF_SECTIONS, ASSESSMENT_PDF_TEMPLATE_VERSION, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
 import { boundedCalculatorLimit, makeCalculatorAssessmentPdfHandler, makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
 import { OpportunityAssessmentStore } from '../../src/lib/v2/opportunityAssessmentStore.js'
-import { ASSESSMENT_HTML_TEMPLATE_VERSION, renderOpportunityAssessmentEmail } from '../../src/lib/v2/opportunityAssessmentEmail.js'
+import { ASSESSMENT_BOOKING_URL, ASSESSMENT_HTML_TEMPLATE_VERSION, renderOpportunityAssessmentEmail } from '../../src/lib/v2/opportunityAssessmentEmail.js'
 
 const input = (country = 'AU', invoices = 1000) => ({ country, currency: { AU: 'AUD', US: 'USD', SG: 'SGD', IN: 'INR' }[country], invoices, minutes: 10, cost: { AU: 4800, US: 6000, SG: 5500, IN: 30000 }[country], reduction: 80, delay: 6 })
 
@@ -44,19 +44,22 @@ test('HTML renderer covers all markets, five report sections, safe text and boun
       })
       const locale = { AU: 'en-AU', US: 'en-US', SG: 'en-SG', IN: 'en-IN' }[country]
       assert.ok(html.includes(snapshot.inputs.currency), `${country} currency label`)
-      assert.ok(html.includes(new Intl.NumberFormat(locale, { style: 'currency', currency: snapshot.inputs.currency, maximumFractionDigits: 0 }).format(snapshot.metrics.annual.net)), `${country} saved annual net value`)
+      const symbol = { AU: 'A$', US: 'US$', SG: 'S$', IN: '₹' }[country]
+      const annualNet = snapshot.metrics.annual.net
+      const expectedAnnualNet = `${annualNet < 0 ? '-' : ''}${symbol}${new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(Math.abs(annualNet))}`
+      assert.ok(html.includes(expectedAnnualNet), `${country} saved annual net value`)
       assert.ok(html.includes(`${snapshot.metrics.annual.days.toLocaleString('en')} days`), `${country} saved annual days`)
       for (const section of ['01 | Financial value', '02 | Employee well-being and empowerment', '03 | Finance excellence', '04 | The cost of waiting', '05 | From opportunity to outcome']) assert.ok(html.includes(section), section)
       assert.match(html, /AI should remove the burden of repetitive work, not the value of the employee\./)
       assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; Co/)
       assert.doesNotMatch(html, /<script>/i)
-      assert.match(html, /https:\/\/www\.quantumledgerline\.com\/book-demo/)
+      assert.ok(html.includes(ASSESSMENT_BOOKING_URL))
       assert.doesNotMatch(html, /webdeployment\.highvolt\.tech|Internal lead intelligence|assessmentId/i)
       assert.ok(Buffer.byteLength(html) < 100_000)
     }
   }
   const zero = calculateOpportunity(input('AU', 0))
-  assert.match(renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot: zero, assessmentId: 'x', receivedAt: '' }), /-\$500/)
+  assert.match(renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot: zero, assessmentId: 'x', receivedAt: '' }), /-A\$500/)
   const breakEven = calculateOpportunity({ ...input('AU', 1000), cost: 900 })
   assert.ok(Math.abs(breakEven.metrics.net) < 1e-9)
   const legacySnapshot = { ...calculateOpportunity(input('US')), reportTemplateVersion: 'ledgerline-assessment-v1' }
@@ -67,6 +70,27 @@ test('HTML renderer covers all markets, five report sections, safe text and boun
   assert.match(internal, /webdeployment\.highvolt\.tech/)
   assert.match(internal, /Country \/ currency/)
   assert.match(internal, /Potential ROI/)
+})
+
+test('valid reductions absent from saved sensitivity are explicitly unavailable without fabricated values', () => {
+  for (const reduction of [0, 23, 100]) {
+    const snapshot = calculateOpportunity({ ...input(), reduction })
+    const html = renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot, assessmentId: 'id', receivedAt: '' })
+    assert.match(html, new RegExp(`The selected ${reduction}% reduction is not stored`))
+    assert.match(html, new RegExp(`Not stored at ${reduction}% reduction`))
+    assert.match(html, /Annual sensitivity at selected volume/)
+    assert.match(html, /30% time reduction/)
+    assert.match(html, /80% time reduction/)
+  }
+})
+
+test('unit pricing retains fractional currency and the booking link matches the live calculator destination', () => {
+  const snapshot = { ...calculateOpportunity(input('AU')), assumptions: { ...calculateOpportunity(input('AU')).assumptions, variableCost: 0.25 } }
+  const html = renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot, assessmentId: 'id', receivedAt: '' })
+  assert.match(html, /A\$0\.25/)
+  assert.equal(ASSESSMENT_BOOKING_URL, 'https://www.quantumledgerline.com/book-demo')
+  assert.ok(html.includes('https://www.quantumledgerline.com/book-demo'))
+  assert.doesNotMatch(html, />L<|Quantum LedgerLine[\s\S]{0,150}border:2px solid/)
 })
 
 test('HTML renderer rejects absent and invalid financial model values instead of substituting zero', () => {
