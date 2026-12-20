@@ -16,7 +16,7 @@ export function createLedgerlineQueueSender({ accountName, credential, client = 
     clientOptions,
   )
   let initialized = null
-  return async (enquiryId) => {
+  return async (payload) => {
     if (!initialized) initialized = queue.createIfNotExists({ abortSignal: AbortSignal.timeout(1800) })
     try {
       await initialized
@@ -26,7 +26,8 @@ export function createLedgerlineQueueSender({ accountName, credential, client = 
     }
     // Azure Functions queue triggers decode Base64 by default. The Azure Queue
     // SDK sends message text verbatim, so encode the JSON explicitly on the wire.
-    const message = Buffer.from(JSON.stringify({ enquiryId }), 'utf8').toString('base64')
+    const body = typeof payload === 'string' ? { enquiryId: payload } : payload
+    const message = Buffer.from(JSON.stringify(body), 'utf8').toString('base64')
     await queue.sendMessage(message, { abortSignal: AbortSignal.timeout(1800) })
   }
 }
@@ -49,7 +50,7 @@ function getClient(accountName, credential) {
 }
 
 /** Enqueue only the SQL row id; enquiry details remain in the existing SQL database. */
-export async function enqueueLedgerlineNotification({ accountName, credential }, enquiryId) {
+export async function enqueueLedgerlineNotification({ accountName, credential }, payload) {
   const entry = getClient(accountName, credential)
-  return entry.enqueue(enquiryId)
+  return entry.enqueue(payload)
 }

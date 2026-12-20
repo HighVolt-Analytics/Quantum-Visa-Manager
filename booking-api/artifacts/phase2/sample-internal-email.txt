@@ -1,0 +1,21 @@
+To: arup@highvolt.tech
+Subject: New Quantum LedgerLine Proof of Concept Request ? Example Company
+Attachment: LedgerLine-Opportunity-Assessment-11111111-1111-4111-8111-111111111111.pdf (42028 bytes)
+
+New Quantum LedgerLine Opportunity Calculator proof of concept request
+
+Reference: 11111111-1111-4111-8111-111111111111
+Name: Sample Customer
+Company: Example Company
+Work email: sample.customer@example.com
+Country: Australia (AUD)
+Monthly invoices: 10000
+Minutes per invoice: 5
+Monthly employee cost: 4800 AUD
+Time reduction: 80%
+Delay period: 3 months
+Annual net opportunity: 204000.00 AUD
+Monthly net opportunity: 17000.00 AUD
+Potential ROI: 566.7%
+Employee hours returned/year: 8000.0
+Submitted (UTC): 2026-12-20T00:00:00.000Z

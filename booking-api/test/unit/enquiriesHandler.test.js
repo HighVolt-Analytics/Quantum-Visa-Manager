@@ -39,7 +39,10 @@ function makeHarness({ turnstileSuccess = true, queueFailure = false, graphDelay
       const row = enquiries.get(params.id)
       return { rows: row ? [structuredClone(row)] : [] }
     }
-    if (/SELECT TOP \(@limit\) enquiry_id/.test(sql)) {
+    if (/SELECT TOP \(@limit\) notification_type/i.test(sql)) {
+      return { rows: [...enquiries.values()].filter((row) => row.email_status === 'pending' && row.email_attempts < 3).slice(0, params.limit).map((row) => ({ notification_type: 'enquiry', notification_id: row.enquiry_id })) }
+    }
+    if (/SELECT TOP \(@limit\) enquiry_id/i.test(sql)) {
       return { rows: [...enquiries.values()].filter((row) => row.email_status === 'pending' && row.email_attempts < 3).slice(0, params.limit).map((row) => ({ enquiry_id: row.enquiry_id, email_status: row.email_status })) }
     }
     if (/UPDATE dbo\.enquiries SET email_status = 'unknown'/.test(sql)) {
@@ -234,6 +237,16 @@ test('failed queue publication leaves the enquiry durable for recovery', async (
   } finally {
     harness.restoreFetch()
   }
+})
+
+test('calculator recovery disabled still queries and republishes ordinary enquiries without assessment SQL', async () => {
+  let sql = ''; const queued=[]
+  const resources={stores:{ledgerline:{async query(batch){sql=batch.statements[0].sql;return {rows:[{enquiry_id:ENQUIRY_ID,email_status:'pending'}]}}}},enqueueEnquiryNotification:async(message)=>queued.push(message)}
+  const recovery=makeV2EnquiryNotificationRecoveryHandler(()=>resources,()=>({LEDGERLINE_CALCULATOR_PROCESSING_ENABLED:'false'}))
+  await recovery(null,{log(){},warn(){},error(){}})
+  assert.match(sql,/dbo\.enquiries/)
+  assert.doesNotMatch(sql,/opportunity_assessments/)
+  assert.deepEqual(queued,[ENQUIRY_ID])
 })
 
 test('uncertain Graph delivery is never automatically sent a second time', async () => {

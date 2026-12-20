@@ -3,7 +3,8 @@ import { makeAvailabilityHandler } from './functions/availability.js'
 import { makeBookingsHandler } from './functions/bookings.js'
 import { makeDiagnosticsHandler } from './functions/diagnostics.js'
 import { makeReconcileHandler } from './functions/reconcile.js'
-import { makeV2AvailabilityHandler, makeV2BookingsHandler, makeV2EnquiriesHandler, makeV2EnquiryNotificationHandler, makeV2EnquiryNotificationRecoveryHandler, makeV2LegacyNoteHandler, makeV2MeetingLookupHandler, makeV2MicrosoftBookingsHandler, makeV2ReconcileHandler, makeV2StaffDetailHandler, makeV2StaffEnquiriesHandler, makeV2StaffEnquiryRetryHandler, makeV2StaffHandler } from './lib/v2/handlers.js'
+import { makeV2AvailabilityHandler, makeV2BookingsHandler, makeV2EnquiriesHandler, makeV2EnquiryNotificationHandler, makeV2EnquiryNotificationRecoveryHandler, makeV2LegacyNoteHandler, makeV2MeetingLookupHandler, makeV2MicrosoftBookingsHandler, makeV2ReconcileHandler, makeV2StaffDetailHandler, makeV2StaffEnquiriesHandler, makeV2StaffEnquiryRetryHandler, makeV2StaffHandler, serviceFrom } from './lib/v2/handlers.js'
+import { makeCalculatorAssessmentListHandler, makeCalculatorAssessmentPdfHandler, makeCalculatorAssessmentStatusHandler, makeOpportunityAssessmentSubmissionHandler } from './lib/v2/opportunityAssessmentHandlers.js'
 import { getDiagnosticsDeps, getRuntime, getSharedResources } from './runtime.js'
 import { LEDGERLINE_ENQUIRY_QUEUE } from './lib/v2/enquiryQueue.js'
 
@@ -69,7 +70,35 @@ app.storageQueue('v2EnquiryNotification', {
 app.timer('v2EnquiryNotificationRecovery', {
   schedule: '0 */5 * * * *',
   runOnStartup: false,
-  handler: makeV2EnquiryNotificationRecoveryHandler(resources),
+  handler: makeV2EnquiryNotificationRecoveryHandler(resources, () => process.env),
+})
+
+app.http('v2OpportunityAssessment', {
+  methods: ['POST', 'OPTIONS'],
+  authLevel: 'anonymous',
+  route: 'v2/calculator/assessments',
+  handler: makeOpportunityAssessmentSubmissionHandler(resources, () => process.env, { serviceFactory: (r, e, log) => serviceFrom(r, e, log).service }),
+})
+
+app.http('v2StaffCalculatorAssessments', {
+  methods: ['GET'],
+  authLevel: 'anonymous',
+  route: 'v2/staff/calculator-assessments',
+  handler: makeCalculatorAssessmentListHandler(resources),
+})
+
+app.http('v2StaffCalculatorAssessmentStatus', {
+  methods: ['PATCH'],
+  authLevel: 'anonymous',
+  route: 'v2/staff/calculator-assessments/{assessmentId}',
+  handler: makeCalculatorAssessmentStatusHandler(resources),
+})
+
+app.http('v2StaffCalculatorAssessmentPdf', {
+  methods: ['GET'],
+  authLevel: 'anonymous',
+  route: 'v2/staff/calculator-assessments/{assessmentId}/pdf',
+  handler: makeCalculatorAssessmentPdfHandler(resources, () => process.env, { serviceFactory: (r, e, log) => serviceFrom(r, e, log).service }),
 })
 
 app.http('v2StaffEnquiries', {

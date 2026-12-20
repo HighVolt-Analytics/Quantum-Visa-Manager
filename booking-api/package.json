@@ -12,14 +12,16 @@
     "lint": "eslint .",
     "check": "node scripts/check-syntax.mjs",
     "test": "node --test \"test/unit/**/*.test.js\"",
-    "test:integration": "node --test --test-concurrency=1 \"test/integration/**/*.test.js\""
+    "test:integration": "node --test --test-concurrency=1 \"test/integration/**/*.test.js\"",
+    "test:sql": "node --test --test-concurrency=1 --test-name-pattern=SQL \"test/integration/opportunityAssessmentSql.test.js\""
   },
   "dependencies": {
     "@azure/data-tables": "^13.3.2",
     "@azure/functions": "^4.16.5",
     "@azure/identity": "^4.14.0",
     "@azure/storage-queue": "^12.32.0",
-    "mssql": "^11.0.2"
+    "mssql": "^11.0.2",
+    "pdfkit": "^0.17.2"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
