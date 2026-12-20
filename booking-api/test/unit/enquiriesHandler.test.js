@@ -239,6 +239,16 @@ test('failed queue publication leaves the enquiry durable for recovery', async (
   }
 })
 
+test('calculator recovery disabled still queries and republishes ordinary enquiries without assessment SQL', async () => {
+  let sql = ''; const queued=[]
+  const resources={stores:{ledgerline:{async query(batch){sql=batch.statements[0].sql;return {rows:[{enquiry_id:ENQUIRY_ID,email_status:'pending'}]}}}},enqueueEnquiryNotification:async(message)=>queued.push(message)}
+  const recovery=makeV2EnquiryNotificationRecoveryHandler(()=>resources,()=>({LEDGERLINE_CALCULATOR_PROCESSING_ENABLED:'false'}))
+  await recovery(null,{log(){},warn(){},error(){}})
+  assert.match(sql,/dbo\.enquiries/)
+  assert.doesNotMatch(sql,/opportunity_assessments/)
+  assert.deepEqual(queued,[ENQUIRY_ID])
+})
+
 test('uncertain Graph delivery is never automatically sent a second time', async () => {
   const harness = makeHarness({ graphStatus: 503 })
   try {

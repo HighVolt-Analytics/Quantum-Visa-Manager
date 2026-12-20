@@ -104,6 +104,26 @@ test('PDF generation failure leaves recipients unclaimed and sends no email', as
   assert.equal(claims,0); assert.equal(sends,0)
 })
 
+test('worker interruption after customer acceptance leaves Arup pending for independent recovery', async () => {
+  const id='33333333-3333-4333-8333-333333333333'; const snap=calculateOpportunity(input());
+  const row={assessment_id:id,full_name:'Sample Customer',company:'Example Company',work_email:'sample.customer@example.com',snapshot_json:JSON.stringify(snap),created_at:new Date().toISOString(),customer_email_status:'pending',customer_email_attempts:0,arup_email_status:'pending',arup_email_attempts:0}
+  let interruptArup=true; const sent=[]
+  const store={async query({statements}){const sql=statements[0].sql;const p=statements[0].params||{};
+    if(sql.includes('SELECT TOP (1) *'))return{rows:[structuredClone(row)]}
+    if(sql.includes("SET customer_email_status='sending'")){if(row.customer_email_status!=='pending')return{rows:[]};row.customer_email_status='sending';row.customer_email_attempts++;return{rows:[structuredClone(row)]}}
+    if(sql.includes("SET arup_email_status='sending'")){if(interruptArup){interruptArup=false;throw new Error('injected_worker_interruption')}if(row.arup_email_status!=='pending')return{rows:[]};row.arup_email_status='sending';row.arup_email_attempts++;return{rows:[structuredClone(row)]}}
+    if(sql.includes('SET customer_email_status=@status'))row.customer_email_status=p.status
+    if(sql.includes('SET arup_email_status=@status'))row.arup_email_status=p.status
+    return{rows:[]}
+  }}
+  const resources={stores:{ledgerline:store},mail:{async sendMail(m){sent.push(m.to)}}};
+  const message={type:'opportunity_assessment',version:1,assessmentId:id};const env={LEDGERLINE_CALCULATOR_PROCESSING_ENABLED:'true'};const log={info(){},warn(){}}
+  await assert.rejects(processOpportunityAssessmentMessage(message,resources,env,log))
+  assert.equal(row.customer_email_status,'sent');assert.equal(row.arup_email_status,'pending');assert.deepEqual(sent,['sample.customer@example.com'])
+  await processOpportunityAssessmentMessage(message,resources,env,log)
+  assert.equal(row.customer_email_attempts,1);assert.equal(row.arup_email_status,'sent');assert.deepEqual(sent,['sample.customer@example.com','arup@highvolt.tech'])
+})
+
 test('public calculator feature is disabled by default before dependencies are used', async () => {
   const handler = makeOpportunityAssessmentSubmissionHandler(() => { throw new Error('resources should not be accessed') }, () => ({}))
   const response = await handler(new Request('https://function.test/api/v2/calculator/assessments', { method: 'POST', body: '{}' }), { log() {}, warn() {}, error() {} })
@@ -123,6 +143,16 @@ test('PDF retrieval requires staff auth and applies per-user and global request 
   const repeated = await limited(makeRequest({ authorization: 'Bearer staff-token', 'x-staff-identity': identity, 'x-staff-identity-time': identityTime, 'x-staff-identity-signature': signature }))
   assert.equal(repeated.status, 429)
   assert.equal(calls, 0)
+})
+
+test('PDF generation failure releases its distributed SQL slot', async () => {
+  const id='11111111-1111-4111-8111-111111111111'; const calls=[]
+  const store={async query({statements}) { const s=statements[0].sql; calls.push(s); if(s.includes('SELECT TOP (1) *')) return {rows:[{assessment_id:id,snapshot_json:JSON.stringify(calculateOpportunity(input())),created_at:new Date().toISOString()}]}; if(s.includes('opportunity_pdf_generation_slots')) return {rows:[{slot_id:1}]}; return {rows:[]} }}
+  const secret='staff-token'; const identity='a@example.test'; const time=String(Date.now()); const sig=createHmac('sha256',secret).update(`pdf\n${identity}\n${time}`).digest('hex')
+  const handler=makeCalculatorAssessmentPdfHandler(()=>({stores:{ledgerline:store}}),()=>({BOOKINGS_PORTAL_API_TOKEN:secret}),{pdfGenerator:async()=>{throw new Error('injected_pdf_failure')}})
+  const request=Object.assign(new Request('https://f.test/pdf',{headers:{authorization:`Bearer ${secret}`,'x-staff-identity':identity,'x-staff-identity-time':time,'x-staff-identity-signature':sig}}),{params:{assessmentId:id}})
+  assert.equal((await handler(request)).status,500)
+  assert.equal(calls.filter((sql)=>sql.includes('holder_id=NULL')).length,1)
 })
 
 test('SQL acceptance query serializes all instances and enforces global and recipient UTC-day ceilings', async () => {

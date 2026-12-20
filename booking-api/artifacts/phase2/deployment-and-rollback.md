@@ -68,3 +68,17 @@ Stop the local container with `docker stop phase3-sql` (or let `--rm` remove it 
 `public/opportunity-calculator/model.js` retains the deployed page's 160-hour month, 8-hour workday, 20,000 invoice cap, 80% default reduction, country costs/subscriptions/variable invoice costs, annualization, ROI, FTE and cost-reduction formulas. Country config is AU/AUD, US/USD, SG/SGD and IN/INR; frontend regression tests cover each and zero-volume behavior. Backend model tests independently compare formulas, validate all four country/currency pairs and bounds. The existing page retains Copy my results, Book a call, calculator controls and the report content through section 05. Lead retry retains the idempotency key for identical details and rotates it if contact/calculator details change; the Turnstile client prepares, expires/resets and refreshes tokens before retry. Feature-disabled runtime/API responses show a disabled/unavailable state and do not claim that email has already been sent; acceptance says the request is queued/accepted.
 
 The report PDF's sections through 05 are asserted by its generator's versioned section manifest and are included in the four-page sample PDF. The additional backend test above-the-UI model is a duplicate implementation, so regression tests provide formula parity evidence; they do not substitute for a live production browser screenshot.
+
+## Final local verification (2026-12-21)
+
+- Unit suite: 182/182 passed.
+- `npm run test:sql`: 10/10 including a fresh synthetic database, migration rerun, quota concurrency, slot concurrency, lease expiry/release, and rollback.
+- `npm run test:integration`: 16/16, combining the repository's Azurite tests and isolated SQL integration; no skips/cancellations.
+- Lint and syntax check passed.
+- PDF cross-instance capacity is two SQL-coordinated leases; generation-failure release and interruption expiry are covered.
+- Test database names are generated as `highvolt_phase3_test_*`; the suite applies migration twice and drops the synthetic DB. SQL password was held only in the local PowerShell process environment.
+- Graph calls remain mocked; no customer email was sent.
+
+## Remaining production blockers
+
+Graph tenant permission/sender validation, production subscription/region pricing and shared-grant evidence, ingress and production billing evidence, and separately authorized production validation remain. No SQL production migration, Azure setting change, merge, or deployment occurred.
