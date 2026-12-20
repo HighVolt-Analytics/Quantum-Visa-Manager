@@ -199,3 +199,42 @@ test('submission recalculates on the server and publishes a versioned message', 
   assert.equal(messages.length, 1)
   assert.deepEqual(messages[0], { type: 'opportunity_assessment', version: 1, assessmentId: response.jsonBody.assessmentId })
 })
+
+test('calculator verification diagnostics are private, allowlisted and use an independent Siteverify idempotency key', async () => {
+  const requestIdempotencyKey = '22222222-2222-4222-8222-222222222222'
+  const token = `private-token-${'x'.repeat(2048 - 'private-token-'.length)}`
+  let verifyArgs
+  const warnings = []
+  const handler = makeOpportunityAssessmentSubmissionHandler(
+    () => ({ stores: { ledgerline: { async query() { throw new Error('SQL must not run after verification failure') } } } }),
+    () => ({ LEDGERLINE_CALCULATOR_ENABLED: 'true', BOOKING_V2_ENABLED_LEDGERLINE: 'true', BOOKING_ORIGINS_LEDGERLINE: 'https://ledgerline.test' }),
+    { serviceFactory: () => ({
+      rateLimited: async () => ({ limited: false }),
+      verifyTurnstile: async (args) => {
+        verifyArgs = args
+        return { ok: false, reason: 'action', diagnostics: { errorCodes: ['timeout-or-duplicate', 'not-allowlisted'], hostnameMatched: true, actionMatched: false } }
+      },
+    }) },
+  )
+  const request = new Request('https://function.test/api/v2/calculator/assessments', {
+    method: 'POST',
+    headers: { origin: 'https://ledgerline.test', 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.8' },
+    body: JSON.stringify({ fullName: 'Private Customer', company: 'Private Company', workEmail: 'private.customer@example.com', turnstileToken: token, idempotencyKey: requestIdempotencyKey, inputs: input() }),
+  })
+  const response = await handler(request, { log() {}, warn: (line) => warnings.push(line), error() {} })
+  assert.equal(response.status, 403)
+  assert.deepEqual(response.jsonBody, { status: 'verification_failed' })
+  assert.notEqual(verifyArgs.idempotencyKey, requestIdempotencyKey)
+  assert.match(verifyArgs.idempotencyKey, /^[0-9a-f-]{36}$/i)
+  assert.equal(verifyArgs.token, token)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /qvm\.event=v2_calculator_turnstile_failed/)
+  assert.match(warnings[0], /reason=action/)
+  assert.match(warnings[0], /cloudflareErrorCodes=timeout-or-duplicate/)
+  assert.match(warnings[0], /hostnameMatched=true/)
+  assert.match(warnings[0], /actionMatched=false/)
+  assert.match(warnings[0], /tokenLength=2048/)
+  for (const privateValue of [token, 'Private Customer', 'Private Company', 'private.customer@example.com', '203.0.113.8', requestIdempotencyKey]) {
+    assert.equal(warnings[0].includes(privateValue), false)
+  }
+})

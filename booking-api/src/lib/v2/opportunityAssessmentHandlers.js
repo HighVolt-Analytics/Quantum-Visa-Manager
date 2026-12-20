@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks'
 import { GraphError } from '../graph.js'
 import { clientIp, corsPreflight, json } from '../http.js'
 import { createLogger, errorCode } from '../log.js'
+import { TURNSTILE_ERROR_CODES } from '../turnstile.js'
 import { publicWriteGate, readV2Config, siteTurnstileHostnames } from './config.js'
 import { calculateOpportunity, validateCalculatorInputs } from './calculatorModel.js'
 import { ASSESSMENT_PDF_TEMPLATE_VERSION, generateOpportunityAssessmentPdf } from './opportunityAssessmentPdf.js'
@@ -88,8 +89,26 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
       if (service) {
         const rate = await service.rateLimited('ledgerline', 'opportunity-calculator', ip || 'unknown')
         if (rate.limited) return respond(429, { status: 'rate_limited', retryAfterSeconds: rate.retryAfterSeconds })
-        const verified = await service.verifyTurnstile({ token, remoteIp: ip, idempotencyKey, expectedHostnames: siteTurnstileHostnames(allowed) })
-        if (!verified.ok) return respond(verified.reason === 'unavailable' ? 503 : 403, { status: verified.reason === 'unavailable' ? 'verification_unavailable' : 'verification_failed' })
+        // This UUID identifies one Siteverify operation. The calculator's request
+        // idempotency key is for SQL acceptance, and a retried request may carry a
+        // fresh Turnstile token that must not reuse Siteverify's prior result.
+        const verificationIdempotencyKey = randomUUID()
+        const verified = await service.verifyTurnstile({ token, remoteIp: ip, idempotencyKey: verificationIdempotencyKey, expectedHostnames: siteTurnstileHostnames(allowed) })
+        if (!verified.ok) {
+          const allowedReasons = new Set(['missing', 'rejected', 'hostname', 'action', 'unavailable'])
+          const reason = allowedReasons.has(verified.reason) ? verified.reason : 'unknown'
+          const codes = Array.isArray(verified.diagnostics?.errorCodes)
+            ? verified.diagnostics.errorCodes.filter((code) => typeof code === 'string' && TURNSTILE_ERROR_CODES.has(code)).join(',')
+            : ''
+          log.warn('v2_calculator_turnstile_failed', {
+            reason,
+            cloudflareErrorCodes: codes || 'none',
+            hostnameMatched: verified.diagnostics?.hostnameMatched,
+            actionMatched: verified.diagnostics?.actionMatched,
+            tokenLength: token.length,
+          })
+          return respond(reason === 'unavailable' ? 503 : 403, { status: reason === 'unavailable' ? 'verification_unavailable' : 'verification_failed' })
+        }
       } else {
         return respond(503, { status: 'verification_unavailable' })
       }
