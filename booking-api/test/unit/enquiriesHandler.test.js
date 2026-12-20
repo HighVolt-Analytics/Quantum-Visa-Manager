@@ -39,8 +39,8 @@ function makeHarness({ turnstileSuccess = true, queueFailure = false, graphDelay
       const row = enquiries.get(params.id)
       return { rows: row ? [structuredClone(row)] : [] }
     }
-    if (/SELECT TOP \(@limit\) enquiry_id/.test(sql)) {
-      return { rows: [...enquiries.values()].filter((row) => row.email_status === 'pending' && row.email_attempts < 3).slice(0, params.limit).map((row) => ({ enquiry_id: row.enquiry_id, email_status: row.email_status })) }
+    if (/SELECT TOP \(@limit\) notification_type/i.test(sql)) {
+      return { rows: [...enquiries.values()].filter((row) => row.email_status === 'pending' && row.email_attempts < 3).slice(0, params.limit).map((row) => ({ notification_type: 'enquiry', notification_id: row.enquiry_id })) }
     }
     if (/UPDATE dbo\.enquiries SET email_status = 'unknown'/.test(sql)) {
       const row = params.id ? enquiries.get(params.id) : null

@@ -19,6 +19,14 @@ test('notification queue sends only the enquiry id and creates the queue once', 
   ])
 })
 
+test('existing queue encodes typed versioned calculator messages without changing enquiry payloads', async () => {
+  const messages = []
+  const client = { async createIfNotExists() {}, async sendMessage(encoded) { messages.push(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))) } }
+  const enqueue = createLedgerlineQueueSender({ accountName: 'sthvbookv2prodaue', credential: {}, client })
+  await enqueue({ type: 'opportunity_assessment', version: 1, assessmentId: '11111111-1111-4111-8111-111111111111' })
+  assert.deepEqual(messages, [{ type: 'opportunity_assessment', version: 1, assessmentId: '11111111-1111-4111-8111-111111111111' }])
+})
+
 test('queue sender rejects malformed account names and missing credentials', () => {
   assert.throws(() => createLedgerlineQueueSender({ accountName: '../bad', credential: {} }), /enquiry_queue_unconfigured/)
   assert.throws(() => createLedgerlineQueueSender({ accountName: 'sthvbookv2prodaue' }), /enquiry_queue_unconfigured/)

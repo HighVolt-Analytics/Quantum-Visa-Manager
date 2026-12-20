@@ -14,6 +14,7 @@ import { performance } from 'node:perf_hooks'
 import { EnquiriesStore } from './enquiriesStore.js'
 import { ConflictError } from '../tableStore.js'
 import { siteTurnstileHostnames } from './config.js'
+import { processOpportunityAssessmentMessage } from './opportunityAssessmentHandlers.js'
 
 function tokensMatch(provided, expected) {
   if (!expected || !provided) return false
@@ -68,7 +69,8 @@ export function graphClient(getToken, fetchImpl = fetch, onTiming) {
       throw new GraphError(data?.error?.code || `http_${res.status}`, {
         status: res.status,
         retryable,
-        uncertain: retryable && method !== 'GET',
+        // Graph 429 is an explicit rejection and is safe to retry later; a 5xx may have accepted a POST before failing.
+        uncertain: res.status >= 500 && method !== 'GET',
       })
     }
     return data
@@ -109,13 +111,14 @@ export function graphClient(getToken, fetchImpl = fetch, onTiming) {
         singleValueExtendedProperties: [{ id: payload.propertyId, value: payload.bookingId }],
       })
     },
-    async sendMail({ sender, to, subject, body, idempotencyKey }) {
+    async sendMail({ sender, to, subject, body, idempotencyKey, attachments = [] }) {
       await request(sender, 'POST', '/sendMail', {
         message: {
           subject,
           body: { contentType: 'text', content: body },
           toRecipients: [{ emailAddress: { address: to } }],
           internetMessageHeaders: [{ name: 'x-hv-booking-mail', value: idempotencyKey }],
+          ...(attachments.length ? { attachments: attachments.map((item) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: item.name, contentType: item.contentType, contentBytes: item.contentBytes })) } : {}),
         },
         saveToSentItems: true,
       })
@@ -269,6 +272,13 @@ export function makeV2EnquiryNotificationHandler(getResources, env = () => proce
     const started = performance.now()
     try {
       const body = typeof message === 'string' ? JSON.parse(message) : message
+      if (body?.type === 'opportunity_assessment') {
+        const resources = getResources()
+        resources.mail ||= resources.getToken ? graphClient(resources.getToken) : null
+        if (!resources.mail) throw new Error('graph_unconfigured')
+        await processOpportunityAssessmentMessage(body, resources, env(), log)
+        return
+      }
       const id = body?.enquiryId
       if (!ENQUIRY_UUID.test(id || '')) throw new Error('invalid_enquiry_message')
       const cfg = readV2Config(env())
@@ -295,11 +305,16 @@ export function makeV2EnquiryNotificationRecoveryHandler(getResources) {
     try {
       const resources = getResources()
       const repo = new EnquiriesStore(resources.stores?.ledgerline, { log })
-      await repo.markStaleSendingUnknown()
-      const rows = await repo.pendingNotifications(20)
+      const rows = await repo.recoverableNotifications(20)
       let queued = 0
       for (const row of rows) {
-        if (await publishEnquiryNotice(row, resources, log)) queued++
+        if (row.notification_type === 'opportunity_assessment') {
+          try {
+            if (typeof resources.enqueueEnquiryNotification !== 'function') throw new Error('queue_unavailable')
+            await resources.enqueueEnquiryNotification({ type: 'opportunity_assessment', version: 1, assessmentId: row.notification_id })
+            queued++
+          } catch (err) { log.warn('v2_assessment_recovery_publish_failed', { code: errorCode(err) }) }
+        } else if (await publishEnquiryNotice({ enquiry_id: row.notification_id }, resources, log)) queued++
       }
       log.info('v2_enquiry_recovery_complete', { site: 'ledgerline', count: rows.length, status: queued })
     } catch (err) {
@@ -367,7 +382,7 @@ export function makeV2StaffEnquiryRetryHandler(getResources, env = () => process
   }
 }
 
-function serviceFrom(resources, env, log) {
+export function serviceFrom(resources, env, log) {
   const cfg = readV2Config(env)
   const v1 = readConfig(env)
   const graph = resources.getToken ? graphClient(resources.getToken) : null

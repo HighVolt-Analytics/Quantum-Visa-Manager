@@ -1,0 +1,212 @@
+import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
+import { GraphError } from '../graph.js'
+import { clientIp, corsPreflight, json } from '../http.js'
+import { createLogger, errorCode } from '../log.js'
+import { publicWriteGate, readV2Config, siteTurnstileHostnames } from './config.js'
+import { calculateOpportunity, validateCalculatorInputs } from './calculatorModel.js'
+import { generateOpportunityAssessmentPdf } from './opportunityAssessmentPdf.js'
+import { OpportunityAssessmentStore } from './opportunityAssessmentStore.js'
+
+const INTERNAL_RECIPIENT = 'arup@highvolt.tech'
+const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+// eslint-disable-next-line no-control-regex
+const clean = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : ''
+function staffUnauthorized(request, cfg) {
+  if (!cfg.staffToken) return json(503, { status: 'unconfigured' })
+  const header = request.headers.get('authorization') || ''
+  const token = header.startsWith('Bearer ') ? header.slice(7) : ''
+  const a = Buffer.from(token)
+  const b = Buffer.from(cfg.staffToken)
+  return a.length === b.length && timingSafeEqual(a, b) ? null : json(401, { status: 'unauthorized' })
+}
+
+export function makeOpportunityAssessmentSubmissionHandler(getResources, env = () => process.env, { serviceFactory } = {}) {
+  return async (request, context) => {
+    const log = createLogger(context)
+    const started = performance.now()
+    const origin = request.headers.get('origin') || ''
+    const current = env()
+    const cfg = readV2Config(current)
+    const allowed = cfg.sites.ledgerline.origins
+    const respond = (status, body) => json(status, body, origin && allowed.includes(origin) ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', Vary: 'Origin' } : {})
+    if (request.method === 'OPTIONS') return corsPreflight(origin, allowed)
+    try {
+      if (current.LEDGERLINE_CALCULATOR_ENABLED !== 'true') return respond(404, { status: 'disabled' })
+      if (Number(request.headers.get('content-length') || 0) > 12288) return respond(413, { status: 'invalid', fields: ['body'] })
+      const raw = await request.text()
+      if (Buffer.byteLength(raw, 'utf8') > 12288) return respond(413, { status: 'invalid', fields: ['body'] })
+      let body
+      try { body = JSON.parse(raw) } catch { return respond(400, { status: 'invalid', fields: ['body'] }) }
+      if (!origin || !allowed.includes(origin)) return respond(403, { status: 'forbidden' })
+      const gate = publicWriteGate(cfg, 'ledgerline', origin)
+      if (!gate.ok) return respond(gate.httpStatus, gate.body)
+      const fullName = clean(body.fullName, 160)
+      const company = clean(body.company, 180)
+      const workEmail = clean(body.workEmail, 254).toLowerCase()
+      const token = clean(body.turnstileToken, 2048)
+      const idempotencyKey = typeof body.idempotencyKey === 'string' && UUID_RE.test(body.idempotencyKey) ? body.idempotencyKey.toLowerCase() : ''
+      const fields = []
+      if (!fullName) fields.push('fullName')
+      if (!company) fields.push('company')
+      if (!workEmail || !EMAIL_RE.test(workEmail)) fields.push('workEmail')
+      if (!token) fields.push('turnstileToken')
+      if (!idempotencyKey) fields.push('idempotencyKey')
+      const checked = validateCalculatorInputs(body.inputs)
+      fields.push(...checked.fields.map((field) => `inputs.${field}`))
+      if (fields.length) return respond(400, { status: 'invalid', fields: [...new Set(fields)] })
+
+      const resources = getResources()
+      const store = resources.stores?.ledgerline
+      if (!store) return respond(503, { status: 'unavailable' })
+      const ip = clientIp(request)
+      const service = serviceFactory ? serviceFactory(resources, current, log) : null
+      if (service) {
+        const rate = await service.rateLimited('ledgerline', 'opportunity-calculator', ip || 'unknown')
+        if (rate.limited) return respond(429, { status: 'rate_limited', retryAfterSeconds: rate.retryAfterSeconds })
+        const verified = await service.verifyTurnstile({ token, remoteIp: ip, idempotencyKey, expectedHostnames: siteTurnstileHostnames(allowed) })
+        if (!verified.ok) return respond(verified.reason === 'unavailable' ? 503 : 403, { status: verified.reason === 'unavailable' ? 'verification_unavailable' : 'verification_failed' })
+      } else {
+        return respond(503, { status: 'verification_unavailable' })
+      }
+      const snapshot = calculateOpportunity(body.inputs)
+      const repo = new OpportunityAssessmentStore(store, { log })
+      const created = await repo.create({ assessmentId: randomUUID(), idempotencyKey, fullName, company, workEmail, snapshot })
+      if (created.result === 'global_limit') return respond(429, { status: 'daily_limit' })
+      if (created.result === 'recipient_limit') return respond(429, { status: 'recipient_limit' })
+      if (created.result === 'unavailable') return respond(503, { status: 'unavailable' })
+      if (created.result === 'accepted') {
+        try {
+          if (typeof resources.enqueueEnquiryNotification !== 'function') throw new Error('queue_unavailable')
+          await resources.enqueueEnquiryNotification({ type: 'opportunity_assessment', version: 1, assessmentId: created.row.assessment_id })
+        }
+        catch (err) { log.warn('v2_assessment_queue_publish_failed', { code: errorCode(err) }) }
+      }
+      return respond(202, { status: 'accepted', assessmentId: created.row.assessment_id, duplicate: created.result === 'duplicate' })
+    } catch (err) {
+      log.error('v2_assessment_submission_failed', { code: errorCode(err) })
+      return respond(500, { status: 'error' })
+    } finally {
+      log.info('v2_opportunity_assessment_stage', { stage: 'http_total', durationMs: Math.round(performance.now() - started) })
+    }
+  }
+}
+
+function customerText(row, snapshot) {
+  const m = snapshot.metrics
+  const i = snapshot.inputs
+  const money = (value) => new Intl.NumberFormat(i.country === 'AU' ? 'en-AU' : i.country === 'US' ? 'en-US' : i.country === 'SG' ? 'en-SG' : 'en-IN', { style: 'currency', currency: i.currency, maximumFractionDigits: 0 }).format(value)
+  return `Hello ${row.full_name},\n\nThank you for requesting a Quantum LedgerLine proof of concept. Your personalized assessment is attached.\n\nIllustrative highlights\nAnnual net productivity opportunity: ${money(m.annual.net)}\nMonthly net opportunity: ${money(m.net)}\nPotential return on subscription: ${m.roi.toFixed(1)}%\nPotential employee capacity returned: ${m.annual.hours.toFixed(1)} hours/year\n\nWe can validate the assumptions in a complimentary 14-day proof of concept within an agreed scope. Estimates require validation with your actual workflow; productivity value is not guaranteed cash savings and implementation costs are excluded.\n\nRegards,\nQuantum LedgerLine\nsales@highvolt.tech · quantumledgerline.com`
+}
+
+function arupText(row, snapshot) {
+  const i = snapshot.inputs
+  const m = snapshot.metrics
+  return [
+    'New Quantum LedgerLine Opportunity Calculator proof of concept request', '',
+    `Reference: ${row.assessment_id}`, `Name: ${row.full_name}`, `Company: ${row.company}`, `Work email: ${row.work_email}`,
+    `Country: ${i.countryName} (${i.currency})`, `Monthly invoices: ${i.invoices}`, `Minutes per invoice: ${i.minutes}`,
+    `Monthly employee cost: ${i.cost} ${i.currency}`, `Time reduction: ${i.reduction}%`, `Delay period: ${i.delay} months`,
+    `Annual net opportunity: ${m.annual.net.toFixed(2)} ${i.currency}`, `Monthly net opportunity: ${m.net.toFixed(2)} ${i.currency}`,
+    `Potential ROI: ${m.roi.toFixed(1)}%`, `Employee hours returned/year: ${m.annual.hours.toFixed(1)}`,
+    `Submitted (UTC): ${row.created_at || new Date().toISOString()}`,
+  ].join('\n')
+}
+
+async function sendClaimedRecipient({ claimed, recipient, repo, resources, sender, log, pdfBuffer }) {
+  const key = recipient === 'customer' ? 'customer' : 'arup'
+  const to = key === 'customer' ? claimed.work_email : INTERNAL_RECIPIENT
+  const snapshot = JSON.parse(claimed.snapshot_json)
+  const subject = key === 'customer' ? 'Your Personalized Quantum LedgerLine Opportunity Assessment' : `New Quantum LedgerLine Proof of Concept Request – ${claimed.company}`
+  const body = key === 'customer' ? customerText(claimed, snapshot) : arupText(claimed, snapshot)
+  try {
+    await resources.mail.sendMail({ sender, to, subject, body, idempotencyKey: `opportunity-${claimed.assessment_id}-${key}`, attachments: [{ name: `LedgerLine-Opportunity-Assessment-${claimed.assessment_id}.pdf`, contentType: 'application/pdf', contentBytes: pdfBuffer.toString('base64') }] })
+  } catch (err) {
+    const unknown = err instanceof GraphError && err.uncertain
+    const retryable = !unknown && (!(err instanceof GraphError) || err.retryable)
+    const outcome = unknown ? 'unknown' : 'failed'
+    await repo.setOutcome(claimed.assessment_id, key, outcome, retryable).catch(() => {})
+    log.warn('v2_opportunity_assessment_email_failed', { recipient: key, outcome, retryable, code: errorCode(err) })
+    return
+  }
+  try {
+    await repo.setOutcome(claimed.assessment_id, key, 'sent', false)
+    log.info('v2_opportunity_assessment_stage', { stage: `${key}_email`, outcome: 'accepted_by_graph' })
+  } catch (err) {
+    // Graph accepted the send, but SQL did not confirm the status. Never auto-send it again.
+    await repo.setOutcome(claimed.assessment_id, key, 'unknown', false).catch(() => {})
+    log.warn('v2_opportunity_assessment_status_unknown', { recipient: key, code: errorCode(err) })
+  }
+}
+
+export async function processOpportunityAssessmentMessage(message, resources, env, log) {
+  if (message?.type !== 'opportunity_assessment' || message?.version !== 1 || !UUID_RE.test(message.assessmentId || '')) throw new Error('invalid_assessment_message')
+  const row = await new OpportunityAssessmentStore(resources.stores?.ledgerline, { log }).byId(message.assessmentId)
+  if (!row) return
+  const repo = new OpportunityAssessmentStore(resources.stores.ledgerline, { log })
+  const [customerClaim, arupClaim] = await Promise.all([repo.claim(row.assessment_id, 'customer'), repo.claim(row.assessment_id, 'arup')])
+  if (!customerClaim && !arupClaim) return
+  let pdf
+  try {
+    pdf = await generateOpportunityAssessmentPdf({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
+    log.info('v2_opportunity_assessment_stage', { stage: 'pdf_generation', durationMs: Math.round(pdf.durationMs), bytes: pdf.bytes, rssDeltaBytes: pdf.rssDeltaBytes })
+  } catch (err) {
+    for (const [claim, recipient] of [[customerClaim, 'customer'], [arupClaim, 'arup']]) {
+      if (claim) await repo.setOutcome(row.assessment_id, recipient, 'failed', true).catch(() => {})
+    }
+    log.warn('v2_opportunity_assessment_pdf_failed', { code: errorCode(err) })
+    return
+  }
+  const sender = readV2Config(env).notifySender
+  if (customerClaim) await sendClaimedRecipient({ claimed: customerClaim, recipient: 'customer', repo, resources, sender, log, pdfBuffer: pdf.buffer })
+  if (arupClaim) await sendClaimedRecipient({ claimed: arupClaim, recipient: 'arup', repo, resources, sender, log, pdfBuffer: pdf.buffer })
+}
+
+export function makeCalculatorAssessmentListHandler(getResources, env = () => process.env) {
+  return async (request) => {
+    const cfg = readV2Config(env())
+    const denied = staffUnauthorized(request, cfg)
+    if (denied) return denied
+    try {
+      const url = new URL(request.url)
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 20))
+      const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+      const result = await new OpportunityAssessmentStore(getResources().stores?.ledgerline).list({
+        status: url.searchParams.get('status') || '', from: url.searchParams.get('from') || '', to: url.searchParams.get('to') || '',
+        search: (url.searchParams.get('search') || '').slice(0, 120), limit, offset,
+      })
+      return json(200, { status: 'ok', ...result, total: Number(result.summary.total || 0) })
+    } catch { return json(500, { status: 'error' }) }
+  }
+}
+
+export function makeCalculatorAssessmentPdfHandler(getResources, env = () => process.env, { pdfGenerator = generateOpportunityAssessmentPdf } = {}) {
+  return async (request) => {
+    const cfg = readV2Config(env())
+    const denied = staffUnauthorized(request, cfg)
+    if (denied) return denied
+    const id = request.params?.assessmentId || ''
+    if (!UUID_RE.test(id)) return json(400, { status: 'invalid' })
+    try {
+      const row = await new OpportunityAssessmentStore(getResources().stores?.ledgerline).byId(id)
+      if (!row) return json(404, { status: 'not_found' })
+      const generated = await pdfGenerator({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
+      return new Response(generated.buffer, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="LedgerLine-Assessment-${row.assessment_id}.pdf"`, 'Content-Length': String(generated.bytes), 'Cache-Control': 'private, no-store' } })
+    } catch (err) { return json(500, { status: errorCode(err) }) }
+  }
+}
+
+export function makeCalculatorAssessmentStatusHandler(getResources, env = () => process.env) {
+  return async (request) => {
+    const cfg = readV2Config(env())
+    const denied = staffUnauthorized(request, cfg)
+    if (denied) return denied
+    const body = await request.json().catch(() => null)
+    if (!UUID_RE.test(body?.assessmentId || '') || !['new', 'contacted', 'closed'].includes(body?.enquiryStatus)) return json(400, { status: 'invalid' })
+    const result = await new OpportunityAssessmentStore(getResources().stores?.ledgerline).setStatus(body.assessmentId, body.enquiryStatus)
+    return result.rows?.[0] ? json(200, { status: 'ok' }) : json(404, { status: 'not_found' })
+  }
+}
+
+export function calculatorPreflight(request, cfg) { return corsPreflight(request.headers.get('origin') || '', cfg.sites.ledgerline.origins) }

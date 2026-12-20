@@ -736,7 +736,7 @@ export class V2BookingService {
           if (meeting.booking.meetingStatus === 'created') await this.ensureStaffMail(meeting.booking)
         }
         await pruneRateLimits(store, {
-          scopes: ['v2-availability', 'v2-booking'],
+          scopes: ['v2-availability', 'v2-booking', ...(site === 'ledgerline' ? ['v2-opportunity-calculator'] : [])],
           olderThanMs: 2 * 24 * 60 * 60 * 1000,
           now,
           table: V2_RATELIMITS_TABLE,
