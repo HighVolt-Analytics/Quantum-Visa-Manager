@@ -36,15 +36,15 @@ describe('Cloudflare Turnstile server-side verification', () => {
     })
   })
 
-  it('rejects failed, wrong-hostname and wrong-action tokens', async () => {
+  it('returns bounded diagnostics for rejected, wrong-hostname and wrong-action tokens', async () => {
     const cases = [
-      [{ success: false, 'error-codes': ['invalid-input-response'] }, 'rejected'],
-      [{ success: true, hostname: 'evil.example', action: 'book_demo' }, 'hostname'],
-      [{ success: true, hostname: 'quantumvisamanager.com', action: 'login' }, 'action'],
+      [{ success: false, 'error-codes': ['invalid-input-response', 'unexpected-secret-bearing-value'] }, 'rejected', { errorCodes: ['invalid-input-response'], hostnameMatched: false, actionMatched: false }],
+      [{ success: true, hostname: 'evil.example', action: 'book_demo' }, 'hostname', { errorCodes: [], hostnameMatched: false, actionMatched: true }],
+      [{ success: true, hostname: 'quantumvisamanager.com', action: 'login' }, 'action', { errorCodes: [], hostnameMatched: true, actionMatched: false }],
     ]
-    for (const [body, reason] of cases) {
+    for (const [body, reason, diagnostics] of cases) {
       const result = await verifyTurnstile({ ...base, fetchImpl: fakeFetch({ body }) })
-      assert.deepEqual(result, { ok: false, reason })
+      assert.deepEqual(result, { ok: false, reason, diagnostics })
     }
   })
 
@@ -57,7 +57,12 @@ describe('Cloudflare Turnstile server-side verification', () => {
   it('rejects a missing token without calling Cloudflare', async () => {
     const calls = []
     const result = await verifyTurnstile({ ...base, token: '', fetchImpl: fakeFetch({ body: {} }, calls) })
-    assert.deepEqual(result, { ok: false, reason: 'missing' })
+    assert.deepEqual(result, { ok: false, reason: 'missing', diagnostics: { errorCodes: [], hostnameMatched: 'unknown', actionMatched: 'unknown' } })
     assert.equal(calls.length, 0)
+  })
+
+  it('marks host and action unknown when Siteverify cannot return a result', async () => {
+    const result = await verifyTurnstile({ ...base, fetchImpl: fakeFetch(new Error('down')) })
+    assert.deepEqual(result, { ok: false, reason: 'unavailable', diagnostics: { errorCodes: [], hostnameMatched: 'unknown', actionMatched: 'unknown' } })
   })
 })
