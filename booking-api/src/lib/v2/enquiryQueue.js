@@ -49,7 +49,7 @@ function getClient(accountName, credential) {
   return cachedClient
 }
 
-/** Enqueue only the SQL row id; enquiry details remain in the existing SQL database. */
+/** Enqueue only notification routing and row-id metadata; personal details remain in SQL. */
 export async function enqueueLedgerlineNotification({ accountName, credential }, payload) {
   const entry = getClient(accountName, credential)
   return entry.enqueue(payload)
