@@ -1,4 +1,4 @@
-# Ledgerline executive HTML assessment notifications
+﻿# Ledgerline executive HTML assessment notifications
 
 ## Implementation
 
@@ -10,9 +10,9 @@ The calculator submission and five minute notification recovery timer already en
 
 The worker now accepts that exact three-field schema. Ordinary `{ "enquiryId": "..." }` messages remain on the existing enquiry path. When calculator processing is disabled or the emergency stop is set, the worker acknowledges a calculator message without sending mail. The accepted assessment remains in SQL as pending, and the existing recovery timer can enqueue it after processing is enabled. Ordinary enquiry recovery remains active in either state.
 
-Calculator notifications use the versioned `ledgerline-executive-html-v2` renderer. The customer and Arup receive distinct Graph messages with `body.contentType = HTML`. There are no attachments and no worker PDF generation. The authenticated staff PDF endpoint and historical PDF generator remain in place. Rendering uses the assessment snapshot saved at acceptance; it does not recalculate historical input values. New snapshots retain `reportTemplateVersion` from the PDF generator, and legacy snapshots continue to regenerate through the existing PDF code. No SQL migration is needed.
+Calculator notifications use the versioned `ledgerline-executive-html-v3` renderer. The customer and Arup receive distinct Graph messages with `body.contentType = HTML`. There are no attachments and no worker PDF generation. The authenticated staff PDF endpoint and historical PDF generator remain in place. Rendering uses the assessment snapshot saved at acceptance; it does not recalculate historical input values. New snapshots retain `reportTemplateVersion` from the PDF generator, and legacy snapshots continue to regenerate through the existing PDF code. No SQL migration is needed.
 
-The HTML maps values directly from `calculateOpportunity`: monthly and annual current/projected costs, gross value, subscription, net opportunity, ROI, cost reduction, hours, days, FTE, waiting periods and sensitivity values. It rejects missing, non-finite or unsupported financial values instead of formatting a fallback zero. Links in the email use the existing calculator booking destination `https://www.quantumledgerline.com/book-demo` and internal portal `https://webdeployment.highvolt.tech`. The customer variant contains no portal link or internal lead fields. Both variants retain the original model assumptions and disclaimers.
+The HTML maps values directly from `calculateOpportunity`: monthly and annual current/projected costs, gross value, subscription, net opportunity, ROI, cost reduction, hours, days, FTE, waiting periods, sensitivity values and break-even outputs. It rejects missing, non-finite or unsupported financial values instead of formatting a fallback zero. When a valid selected reduction is absent from the six stored sensitivity points, the email shows the historical comparisons as saved and labels the selected reduction unavailable; it does not interpolate or invent values. Unit pricing retains up to two fractional digits, including the Australian A$0.25 per-invoice charge. The public calculator HTML was fetched and its booking link verified as `https://www.quantumledgerline.com/book-demo`; that page returned HTTP 200. The customer variant contains no portal link or internal lead fields. Both variants retain the original model assumptions and disclaimers.
 
 The safe operational logger allowlist includes `templateVersion`. It does not allow customer names, company names, email addresses, assessment snapshots, HTML, tokens or arbitrary fields. Snapshot parsing, snapshot validation, subject construction and deterministic rendering are all inside the recipient-specific render failure handler; a malformed snapshot marks that recipient failed and does not stop the other recipient from being claimed and processed.
 
@@ -29,18 +29,18 @@ npm run visual:assessment-email
 
 The visual script uses Chrome DevTools device emulation at 1440, 768, 640, 430, 375 and 320 px, saves full-page PNGs beside the sample HTML, and fails if the document scroll width exceeds the emulated viewport. Chromium screenshots establish browser layout only; they do not prove exact rendering in Outlook desktop, Gmail, or other mail clients. External links and Graph delivery were not contacted by these preview commands.
 
-The refreshed HTML previews and screenshots are synthetic. Both preview HTML files are under 80 KB (customer 39,328 bytes; Arup 36,103 bytes). The browser script rendered both variants at 1440, 768, 640, 430, 375 and 320 px with no measured horizontal overflow. Screenshots are saved as `<audience>-assessment-<width>.png`; `screenshots.json` contains the viewport and document-width checks. The synthetic sample snapshots include the PDF report template version.
+The refreshed HTML previews and screenshots are synthetic. Both preview HTML files are under 80 KB (customer 39,161 bytes; Arup 35,936 bytes). The browser script rendered both variants at 1440, 768, 640, 430, 375 and 320 px with no measured horizontal overflow. Screenshots are saved as `<audience>-assessment-<width>.png`; `screenshots.json` contains the viewport and document-width checks. The synthetic sample snapshots include the PDF report template version.
 
 The measured local Node benchmark (`node scripts/benchmark-assessment-email.mjs`, 1,000 synthetic renders) recorded:
 
 | Measurement | Result |
 | --- | ---: |
-| Median render duration | 2.406 ms |
-| p95 render duration | 3.321 ms |
-| Maximum observed duration | 19.189 ms |
-| Largest HTML body | 39,328 bytes |
-| Largest Graph JSON request body | 40,666 bytes |
-| Node process RSS change across the benchmark | 72,142,848 bytes (about 68.8 MiB) |
+| Median render duration | 2.344 ms |
+| p95 render duration | 3.295 ms |
+| Maximum observed duration | 23.036 ms |
+| Largest HTML body | 39,161 bytes |
+| Largest Graph JSON request body | 40,487 bytes |
+| Node process RSS change across the benchmark | 74,268,672 bytes (about 70.8 MiB) |
 
 RSS is process-level change across a loop of 1,000 renders, not a per-render allocation measurement. Runtime and memory will vary by Function host and load. Neither Graph nor Azure billing was exercised by this benchmark. The SQL and full Azurite suites were run locally against an isolated disposable SQL database and the integration runner's own Azurite instance: SQL 11/11 and full integration 17/17 passed. The SQL test seeded synthetic content and invoked the actual queue entry point with the same three-field recovery message contract and mocked Graph delivery; two independent HTML sends and both SQL status timestamps were verified. The production assessment row and production queue were not accessed.
 
@@ -61,9 +61,9 @@ Normal processing uses one atomic SQL submission operation, one queue message, o
 The incremental monthly dollar amount cannot be verified from the available local environment. Azure regional Flex execution, memory-time, queue transaction and data transfer rates, current account allowances and current SQL billing evidence have not been supplied or queried. The consumption formula is:
 
 ```text
-incremental cost = billable Function GB-seconds × current regional rate
-                 + queue transactions × current storage rate
-                 + metered data transfer × current rate
+incremental cost = billable Function GB-seconds Ã— current regional rate
+                 + queue transactions Ã— current storage rate
+                 + metered data transfer Ã— current rate
                  + any incremental SQL tier charge (expected $0 at the retained tier)
 ```
 
