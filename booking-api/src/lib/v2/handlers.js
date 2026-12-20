@@ -111,11 +111,11 @@ export function graphClient(getToken, fetchImpl = fetch, onTiming) {
         singleValueExtendedProperties: [{ id: payload.propertyId, value: payload.bookingId }],
       })
     },
-    async sendMail({ sender, to, subject, body, idempotencyKey, attachments = [] }) {
+    async sendMail({ sender, to, subject, body, bodyContentType = 'text', idempotencyKey, attachments = [] }) {
       await request(sender, 'POST', '/sendMail', {
         message: {
           subject,
-          body: { contentType: 'text', content: body },
+          body: { contentType: bodyContentType, content: body },
           toRecipients: [{ emailAddress: { address: to } }],
           internetMessageHeaders: [{ name: 'x-hv-booking-mail', value: idempotencyKey }],
           ...(attachments.length ? { attachments: attachments.map((item) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: item.name, contentType: item.contentType, contentBytes: item.contentBytes })) } : {}),
@@ -265,16 +265,19 @@ async function publishEnquiryNotice(row, resources, log) {
   }
 }
 
-/** Azure Storage Queue consumer; message payloads contain only an enquiry id. */
+/** Azure Queue consumer; personal enquiry and assessment details remain in SQL. */
 export function makeV2EnquiryNotificationHandler(getResources, env = () => process.env) {
   return async (message, context) => {
     const log = createLogger(context)
     const started = performance.now()
     try {
       const body = typeof message === 'string' ? JSON.parse(message) : message
-      if (body && Object.keys(body).length === 2 && body.type === 'opportunity_assessment' && body.version === 1 && ENQUIRY_UUID.test(body.assessmentId || '')) {
+      if (body && Object.keys(body).length === 3 && body.type === 'opportunity_assessment' && body.version === 1 && ENQUIRY_UUID.test(body.assessmentId || '')) {
         const settings = env()
-        if (settings.LEDGERLINE_CALCULATOR_PROCESSING_ENABLED !== 'true' || settings.LEDGERLINE_CALCULATOR_EMERGENCY_STOP === 'true') throw new Error('calculator_processing_disabled')
+        if (settings.LEDGERLINE_CALCULATOR_PROCESSING_ENABLED !== 'true' || settings.LEDGERLINE_CALCULATOR_EMERGENCY_STOP === 'true') {
+          log.info('v2_opportunity_assessment_paused', { status: 'feature_disabled' })
+          return
+        }
         const resources = getResources()
         resources.mail ||= resources.getToken ? graphClient(resources.getToken) : null
         if (!resources.mail) throw new Error('graph_unconfigured')

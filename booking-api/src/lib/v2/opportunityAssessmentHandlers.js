@@ -7,6 +7,7 @@ import { TURNSTILE_ERROR_CODES } from '../turnstile.js'
 import { publicWriteGate, readV2Config, siteTurnstileHostnames } from './config.js'
 import { calculateOpportunity, validateCalculatorInputs } from './calculatorModel.js'
 import { ASSESSMENT_PDF_TEMPLATE_VERSION, generateOpportunityAssessmentPdf } from './opportunityAssessmentPdf.js'
+import { ASSESSMENT_HTML_TEMPLATE_VERSION, renderOpportunityAssessmentEmail } from './opportunityAssessmentEmail.js'
 import { OpportunityAssessmentStore } from './opportunityAssessmentStore.js'
 
 const INTERNAL_RECIPIENT = 'arup@highvolt.tech'
@@ -145,35 +146,26 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
   }
 }
 
-function customerText(row, snapshot) {
-  const m = snapshot.metrics
-  const i = snapshot.inputs
-  const money = (value) => new Intl.NumberFormat(i.country === 'AU' ? 'en-AU' : i.country === 'US' ? 'en-US' : i.country === 'SG' ? 'en-SG' : 'en-IN', { style: 'currency', currency: i.currency, maximumFractionDigits: 0 }).format(value)
-  return `Hello ${row.full_name},\n\nThank you for requesting a Quantum LedgerLine proof of concept. Your personalized assessment is attached.\n\nIllustrative highlights\nAnnual net productivity opportunity: ${money(m.annual.net)}\nMonthly net opportunity: ${money(m.net)}\nPotential return on subscription: ${m.roi.toFixed(1)}%\nPotential employee capacity returned: ${m.annual.hours.toFixed(1)} hours/year\n\nWe can validate the assumptions in a complimentary 14-day proof of concept within an agreed scope. Estimates require validation with your actual workflow; productivity value is not guaranteed cash savings and implementation costs are excluded.\n\nRegards,\nQuantum LedgerLine\nsales@highvolt.tech · quantumledgerline.com`
-}
-
-function arupText(row, snapshot) {
-  const i = snapshot.inputs
-  const m = snapshot.metrics
-  return [
-    'New Quantum LedgerLine Opportunity Calculator proof of concept request', '',
-    `Reference: ${row.assessment_id}`, `Name: ${row.full_name}`, `Company: ${row.company}`, `Work email: ${row.work_email}`,
-    `Country: ${i.countryName} (${i.currency})`, `Monthly invoices: ${i.invoices}`, `Minutes per invoice: ${i.minutes}`,
-    `Monthly employee cost: ${i.cost} ${i.currency}`, `Time reduction: ${i.reduction}%`, `Delay period: ${i.delay} months`,
-    `Annual net opportunity: ${m.annual.net.toFixed(2)} ${i.currency}`, `Monthly net opportunity: ${m.net.toFixed(2)} ${i.currency}`,
-    `Potential ROI: ${m.roi.toFixed(1)}%`, `Employee hours returned/year: ${m.annual.hours.toFixed(1)}`,
-    `Submitted (UTC): ${row.created_at || new Date().toISOString()}`,
-  ].join('\n')
-}
-
-async function sendClaimedRecipient({ claimed, recipient, repo, resources, sender, log, pdfBuffer }) {
+async function sendClaimedRecipient({ claimed, recipient, repo, resources, sender, log }) {
   const key = recipient === 'customer' ? 'customer' : 'arup'
   const to = key === 'customer' ? claimed.work_email : INTERNAL_RECIPIENT
-  const snapshot = JSON.parse(claimed.snapshot_json)
-  const subject = key === 'customer' ? 'Your Personalized Quantum LedgerLine Opportunity Assessment' : `New Quantum LedgerLine Proof of Concept Request – ${claimed.company}`
-  const body = key === 'customer' ? customerText(claimed, snapshot) : arupText(claimed, snapshot)
+  let subject
+  let body
+  const renderStarted = performance.now()
   try {
-    await resources.mail.sendMail({ sender, to, subject, body, idempotencyKey: `opportunity-${claimed.assessment_id}-${key}`, attachments: [{ name: `LedgerLine-Opportunity-Assessment-${claimed.assessment_id}.pdf`, contentType: 'application/pdf', contentBytes: pdfBuffer.toString('base64') }] })
+    const snapshot = JSON.parse(claimed.snapshot_json)
+    subject = key === 'customer'
+      ? `Your Quantum LedgerLine Executive Opportunity Assessment | ${claimed.company}`
+      : `New LedgerLine Proof of Concept Enquiry | ${claimed.company} | ${new Intl.NumberFormat('en', { style: 'currency', currency: snapshot.inputs.currency, maximumFractionDigits: 0 }).format(snapshot.metrics.annual.net)}`
+    body = renderOpportunityAssessmentEmail({ audience: key, customer: claimed, snapshot, assessmentId: claimed.assessment_id, receivedAt: claimed.created_at || '' })
+  } catch (err) {
+    await repo.setOutcome(claimed.assessment_id, key, 'failed', false).catch(() => {})
+    log?.error('v2_opportunity_assessment_render_failed', { recipient: key, code: errorCode(err), templateVersion: ASSESSMENT_HTML_TEMPLATE_VERSION })
+    return
+  }
+  log?.info('v2_opportunity_assessment_stage', { stage: `${key}_html_render`, templateVersion: ASSESSMENT_HTML_TEMPLATE_VERSION, durationMs: Math.round(performance.now() - renderStarted), bytes: Buffer.byteLength(body) })
+  try {
+    await resources.mail.sendMail({ sender, to, subject, body, bodyContentType: 'HTML', idempotencyKey: `opportunity-${claimed.assessment_id}-${key}` })
   } catch (err) {
     const unknown = err instanceof GraphError && err.uncertain
     const retryable = !unknown && (!(err instanceof GraphError) || err.retryable)
@@ -184,7 +176,7 @@ async function sendClaimedRecipient({ claimed, recipient, repo, resources, sende
   }
   try {
     await repo.setOutcome(claimed.assessment_id, key, 'sent', false)
-    log.info('v2_opportunity_assessment_stage', { stage: `${key}_email`, outcome: 'accepted_by_graph' })
+    log.info('v2_opportunity_assessment_stage', { stage: `${key}_email`, outcome: 'accepted_by_graph', templateVersion: ASSESSMENT_HTML_TEMPLATE_VERSION })
   } catch (err) {
     // Graph accepted the send, but SQL did not confirm the status. Never auto-send it again.
     await repo.setOutcome(claimed.assessment_id, key, 'unknown', false).catch(() => {})
@@ -198,20 +190,12 @@ export async function processOpportunityAssessmentMessage(message, resources, en
   const row = await new OpportunityAssessmentStore(resources.stores?.ledgerline, { log }).byId(message.assessmentId)
   if (!row) return
   const repo = new OpportunityAssessmentStore(resources.stores.ledgerline, { log })
-  let pdf
-  try {
-    pdf = await generateOpportunityAssessmentPdf({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
-    log.info('v2_opportunity_assessment_stage', { stage: 'pdf_generation', durationMs: Math.round(pdf.durationMs), bytes: pdf.bytes, rssDeltaBytes: pdf.rssDeltaBytes })
-  } catch (err) {
-    log.warn('v2_opportunity_assessment_pdf_failed', { code: errorCode(err) })
-    throw new Error('assessment_pdf_generation_failed')
-  }
   const sender = readV2Config(env).notifySender
   const customerClaim = await repo.claim(row.assessment_id, 'customer')
-  if (customerClaim) await sendClaimedRecipient({ claimed: customerClaim, recipient: 'customer', repo, resources, sender, log, pdfBuffer: pdf.buffer })
+  if (customerClaim) await sendClaimedRecipient({ claimed: customerClaim, recipient: 'customer', repo, resources, sender, log })
   // Claim Arup only immediately before its Graph request so an interruption cannot strand it in sending.
   const arupClaim = await repo.claim(row.assessment_id, 'arup')
-  if (arupClaim) await sendClaimedRecipient({ claimed: arupClaim, recipient: 'arup', repo, resources, sender, log, pdfBuffer: pdf.buffer })
+  if (arupClaim) await sendClaimedRecipient({ claimed: arupClaim, recipient: 'arup', repo, resources, sender, log })
 }
 
 export function makeCalculatorAssessmentListHandler(getResources, env = () => process.env) {

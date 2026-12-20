@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto'
 import sql from 'mssql'
 import { calculateOpportunity } from '../../src/lib/v2/calculatorModel.js'
 import { OpportunityAssessmentStore } from '../../src/lib/v2/opportunityAssessmentStore.js'
+import { makeV2EnquiryNotificationHandler } from '../../src/lib/v2/handlers.js'
+import { ASSESSMENT_PDF_TEMPLATE_VERSION } from '../../src/lib/v2/opportunityAssessmentPdf.js'
 
 const connectionString = process.env.PHASE3_SQL_TEST_CONNECTION_STRING
 const enabled = Boolean(connectionString)
@@ -25,7 +27,7 @@ test('Phase 3 SQL integration (isolated SQL Server required)', { skip: !enabled 
     const store = new OpportunityAssessmentStore(adapter)
     const key = () => randomUUID()
     const inputs = { country:'AU',currency:'AUD',invoices:1000,minutes:10,cost:4800,reduction:80,delay:3 }
-    const snapshot = calculateOpportunity(inputs)
+    const snapshot = { ...calculateOpportunity(inputs), reportTemplateVersion: ASSESSMENT_PDF_TEMPLATE_VERSION }
     const id = () => randomUUID()
     const emails = Array.from({length:25},(_,i)=>`phase3-${i}@example.test`)
     const rows = []
@@ -73,5 +75,22 @@ test('Phase 3 SQL integration (isolated SQL Server required)', { skip: !enabled 
     await t.test('transaction rollback leaves no test row',async()=>{const r=await pool.request().query("SELECT COUNT(*) AS n FROM dbo.opportunity_assessments WHERE full_name='x' AND company='x'");assert.equal(r.recordset[0].n,0)})
     await Promise.all(Array.from({length:6},async(_,i)=>{const req=pool.request();await req.input('i',i).query("BEGIN TRY BEGIN TRANSACTION; INSERT dbo.opportunity_assessments (assessment_id,idempotency_key,full_name,company,work_email,recipient_hash,country,currency,model_version,pdf_template_version,snapshot_json) VALUES (NEWID(),NEWID(),'rollback'+CONVERT(varchar(10),@i),'x','x@example.test',REPLICATE('b',64),'AU','AUD','v','ledgerline-assessment-v1','{}'); THROW 51001,'concurrent-rollback',1; COMMIT; END TRY BEGIN CATCH IF @@TRANCOUNT>0 ROLLBACK; END CATCH;") }))
     await t.test('concurrent failing transactions all roll back',async()=>{const r=await pool.request().query("SELECT COUNT(*) AS n FROM dbo.opportunity_assessments WHERE work_email='x@example.test' AND recipient_hash=REPLICATE('b',64)");assert.equal(r.recordset[0].n,0)})
+    const recovery = await store.create(make('recovery@example.test'))
+    const sent = []
+    const queueWorker = makeV2EnquiryNotificationHandler(() => ({ stores: { ledgerline: adapter }, mail: { async sendMail(message) { sent.push(message) } } }), () => ({ LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }))
+    const recoveryMessage = { type: 'opportunity_assessment', version: 1, assessmentId: recovery.row.assessment_id }
+    await queueWorker(recoveryMessage, { log() {}, warn() {}, error() {} })
+    const recovered = await store.byId(recovery.row.assessment_id)
+    await t.test('actual three-field recovery queue message reaches worker and sends independent HTML to both recipients',()=>{
+      assert.deepEqual(Object.keys(recoveryMessage).sort(), ['assessmentId', 'type', 'version'])
+      assert.deepEqual(sent.map((item) => item.to), ['recovery@example.test', 'arup@highvolt.tech'])
+      assert.ok(sent.every((item) => item.bodyContentType === 'HTML' && item.body.includes('01 | Financial value') && item.body.includes('05 | From opportunity to outcome')))
+      assert.equal(recovered.customer_email_status, 'sent')
+      assert.equal(recovered.arup_email_status, 'sent')
+      assert.ok(recovered.customer_email_submitted_at)
+      assert.ok(recovered.arup_email_submitted_at)
+      assert.equal(recovered.customer_email_attempts, 1)
+      assert.equal(recovered.arup_email_attempts, 1)
+    })
   } finally { await pool.request().query("DELETE dbo.opportunity_assessments WHERE company='Isolated SQL Test' OR company='x'").catch(()=>{}); await pool.close(); await admin.request().query(`ALTER DATABASE [${dbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${dbName}]`).catch(()=>{}); await admin.close() }
 })

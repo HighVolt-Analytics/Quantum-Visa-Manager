@@ -3,10 +3,11 @@ import { createHmac } from 'node:crypto'
 import test from 'node:test'
 import { GraphError } from '../../src/lib/graph.js'
 import { calculateOpportunity, validateCalculatorInputs } from '../../src/lib/v2/calculatorModel.js'
-import { serviceFrom } from '../../src/lib/v2/handlers.js'
-import { ASSESSMENT_PDF_SECTIONS, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
+import { graphClient, makeV2EnquiryNotificationHandler, serviceFrom } from '../../src/lib/v2/handlers.js'
+import { ASSESSMENT_PDF_SECTIONS, ASSESSMENT_PDF_TEMPLATE_VERSION, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
 import { boundedCalculatorLimit, makeCalculatorAssessmentPdfHandler, makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
 import { OpportunityAssessmentStore } from '../../src/lib/v2/opportunityAssessmentStore.js'
+import { ASSESSMENT_HTML_TEMPLATE_VERSION, renderOpportunityAssessmentEmail } from '../../src/lib/v2/opportunityAssessmentEmail.js'
 
 const input = (country = 'AU', invoices = 1000) => ({ country, currency: { AU: 'AUD', US: 'USD', SG: 'SGD', IN: 'INR' }[country], invoices, minutes: 10, cost: { AU: 4800, US: 6000, SG: 5500, IN: 30000 }[country], reduction: 80, delay: 6 })
 
@@ -33,6 +34,101 @@ test('assessment model covers AU, US, SG and IN and negative net outcomes', () =
   }
 })
 
+test('HTML renderer covers all markets, five report sections, safe text and bounded payloads', () => {
+  for (const country of ['AU', 'US', 'SG', 'IN']) {
+    for (const invoices of [0, 1000]) {
+      const snapshot = calculateOpportunity(input(country, invoices))
+      const html = renderOpportunityAssessmentEmail({
+        audience: 'customer', customer: { full_name: '<script>alert(1)</script> & Co' }, snapshot,
+        assessmentId: '11111111-1111-4111-8111-111111111111', receivedAt: '2026-12-20T00:00:00Z',
+      })
+      const locale = { AU: 'en-AU', US: 'en-US', SG: 'en-SG', IN: 'en-IN' }[country]
+      assert.ok(html.includes(snapshot.inputs.currency), `${country} currency label`)
+      assert.ok(html.includes(new Intl.NumberFormat(locale, { style: 'currency', currency: snapshot.inputs.currency, maximumFractionDigits: 0 }).format(snapshot.metrics.annual.net)), `${country} saved annual net value`)
+      assert.ok(html.includes(`${snapshot.metrics.annual.days.toLocaleString('en')} days`), `${country} saved annual days`)
+      for (const section of ['01 | Financial value', '02 | Employee well-being and empowerment', '03 | Finance excellence', '04 | The cost of waiting', '05 | From opportunity to outcome']) assert.ok(html.includes(section), section)
+      assert.match(html, /AI should remove the burden of repetitive work, not the value of the employee\./)
+      assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; Co/)
+      assert.doesNotMatch(html, /<script>/i)
+      assert.match(html, /https:\/\/www\.quantumledgerline\.com\/book-demo/)
+      assert.doesNotMatch(html, /webdeployment\.highvolt\.tech|Internal lead intelligence|assessmentId/i)
+      assert.ok(Buffer.byteLength(html) < 100_000)
+    }
+  }
+  const zero = calculateOpportunity(input('AU', 0))
+  assert.match(renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot: zero, assessmentId: 'x', receivedAt: '' }), /-\$500/)
+  const breakEven = calculateOpportunity({ ...input('AU', 1000), cost: 900 })
+  assert.ok(Math.abs(breakEven.metrics.net) < 1e-9)
+  const legacySnapshot = { ...calculateOpportunity(input('US')), reportTemplateVersion: 'ledgerline-assessment-v1' }
+  assert.match(renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot: legacySnapshot, assessmentId: 'legacy', receivedAt: '' }), /Annual net opportunity/)
+  const longName = '李'.repeat(160)
+  const internal = renderOpportunityAssessmentEmail({ audience: 'arup', customer: { full_name: longName, company: '例示会社' }, snapshot: calculateOpportunity(input()), assessmentId: 'id', receivedAt: '' })
+  assert.ok(internal.includes(longName))
+  assert.match(internal, /webdeployment\.highvolt\.tech/)
+  assert.match(internal, /Country \/ currency/)
+  assert.match(internal, /Potential ROI/)
+})
+
+test('HTML renderer rejects absent and invalid financial model values instead of substituting zero', () => {
+  const snapshot = calculateOpportunity(input())
+  const render = (data) => renderOpportunityAssessmentEmail({ audience: 'customer', customer: {}, snapshot: data, assessmentId: 'id', receivedAt: '' })
+  assert.throws(() => render({ ...snapshot, metrics: { ...snapshot.metrics, annual: { ...snapshot.metrics.annual, net: undefined } } }), /assessment_snapshot_invalid/)
+  assert.throws(() => render({ ...snapshot, metrics: { ...snapshot.metrics, net: Number.NaN } }), /assessment_snapshot_invalid/)
+  assert.throws(() => render({ ...snapshot, inputs: { ...snapshot.inputs, currency: 'XYZ' } }), /assessment_snapshot_invalid/)
+})
+
+test('Graph mail client emits HTML body and no attachment property for assessment messages', async () => {
+  let graphPayload
+  const client = graphClient(async () => 'synthetic-token', async (_url, options) => {
+    graphPayload = JSON.parse(options.body)
+    return new Response(null, { status: 204 })
+  })
+  await client.sendMail({ sender: 'support@highvolt.tech', to: 'sample@example.test', subject: 'Assessment', body: '<p>Five sections</p>', bodyContentType: 'HTML', idempotencyKey: 'synthetic-id' })
+  assert.equal(graphPayload.message.body.contentType, 'HTML')
+  assert.equal(graphPayload.message.body.content, '<p>Five sections</p>')
+  assert.equal(Object.hasOwn(graphPayload.message, 'attachments'), false)
+})
+
+test('notification worker accepts the exact three-field calculator queue contract', async () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  const row = { assessment_id: id, full_name: 'Example', company: 'Example Co', work_email: 'sample@example.test', snapshot_json: JSON.stringify(calculateOpportunity(input())), created_at: new Date().toISOString(), customer_email_status: 'pending', customer_email_attempts: 0, arup_email_status: 'pending', arup_email_attempts: 0 }
+  const sent = []
+  const store = { async query({ statements }) { const sql = statements[0].sql; const params = statements[0].params || {}; if (sql.includes('SELECT TOP (1) *')) return { rows: [structuredClone(row)] }; if (sql.includes("SET customer_email_status='sending'")) { row.customer_email_status = 'sending'; row.customer_email_attempts++; return { rows: [structuredClone(row)] } }; if (sql.includes("SET arup_email_status='sending'")) { row.arup_email_status = 'sending'; row.arup_email_attempts++; return { rows: [structuredClone(row)] } }; if (sql.includes('SET customer_email_status=@status')) row.customer_email_status = params.status; if (sql.includes('SET arup_email_status=@status')) row.arup_email_status = params.status; return { rows: [] } } }
+  const handler = makeV2EnquiryNotificationHandler(() => ({ stores: { ledgerline: store }, mail: { async sendMail(message) { sent.push(message) } } }), () => ({ LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }))
+  await handler({ type: 'opportunity_assessment', version: 1, assessmentId: id }, { log() {}, warn() {}, error() {} })
+  assert.deepEqual(sent.map((message) => message.to), ['sample@example.test', 'arup@highvolt.tech'])
+  assert.ok(sent.every((message) => message.bodyContentType === 'HTML'))
+  await assert.rejects(handler({ type: 'opportunity_assessment', version: 1 }, { log() {}, warn() {}, error() {} }), /invalid_enquiry_message/)
+})
+
+test('disabled calculator processing acknowledges calculator work without disturbing ordinary enquiries', async () => {
+  const handler = makeV2EnquiryNotificationHandler(() => { throw new Error('paused calculator should not load resources') }, () => ({}))
+  await assert.doesNotReject(handler({ type: 'opportunity_assessment', version: 1, assessmentId: '11111111-1111-4111-8111-111111111111' }, { log() {}, warn() {}, error() {} }))
+})
+
+test('HTML rendering failure is recorded as terminal and sends no partial message', async () => {
+  const id = '44444444-4444-4444-8444-444444444444'
+  const row = { assessment_id: id, full_name: 'Synthetic Customer', company: 'Synthetic Co', work_email: 'synthetic@example.test', snapshot_json: '{}', created_at: new Date().toISOString(), customer_email_status: 'pending', customer_email_attempts: 0, arup_email_status: 'pending', arup_email_attempts: 0 }
+  let sends = 0
+  const store = { async query({ statements }) { const sql = statements[0].sql; const params = statements[0].params || {}; if (sql.includes('SELECT TOP (1) *')) return { rows: [structuredClone(row)] }; if (sql.includes("SET customer_email_status='sending'")) { row.customer_email_status = 'sending'; return { rows: [structuredClone(row)] } }; if (sql.includes('SET customer_email_status=@status')) { row.customer_email_status = params.status; return { rows: [] } }; return { rows: [] } } }
+  await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: id }, { stores: { ledgerline: store }, mail: { async sendMail() { sends++ } } }, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info() {}, warn() {}, error() {} })
+  assert.equal(sends, 0)
+  assert.equal(row.customer_email_status, 'failed')
+})
+
+test('malformed customer snapshot is contained and the independent Arup recipient is still processed', async () => {
+  const id = '44444444-4444-4444-8444-444444444445'
+  const row = { assessment_id: id, full_name: 'Synthetic Customer', company: 'Synthetic Co', work_email: 'synthetic@example.test', snapshot_json: '{broken', created_at: new Date().toISOString(), customer_email_status: 'pending', customer_email_attempts: 0, arup_email_status: 'pending', arup_email_attempts: 0 }
+  const sent = []
+  const store = { async query({ statements }) { const sql = statements[0].sql; const params = statements[0].params || {}; if (sql.includes('SELECT TOP (1) *')) return { rows: [structuredClone(row)] }; if (sql.includes("SET customer_email_status='sending'")) { row.customer_email_status = 'sending'; row.customer_email_attempts++; return { rows: [structuredClone(row)] } }; if (sql.includes('SET customer_email_status=@status')) { row.customer_email_status = params.status; return { rows: [] } }; if (sql.includes("SET arup_email_status='sending'")) { row.arup_email_status = 'sending'; row.arup_email_attempts++; return { rows: [structuredClone(row)] } }; if (sql.includes('SET arup_email_status=@status')) { row.arup_email_status = params.status; return { rows: [] } }; return { rows: [] } } }
+  await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: id }, { stores: { ledgerline: store }, mail: { async sendMail(message) { sent.push(message.to) } } }, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info() {}, warn() {}, error() {} })
+  assert.equal(row.customer_email_status, 'failed')
+  assert.equal(row.arup_email_status, 'failed')
+  assert.deepEqual(sent, [])
+  assert.equal(row.customer_email_attempts, 1)
+  assert.equal(row.arup_email_attempts, 1)
+})
+
 test('branded PDF includes complete sections through 05 and remains under 1 MB', async () => {
   const snapshot = calculateOpportunity(input('SG'))
   const pdf = await generateOpportunityAssessmentPdf({
@@ -49,7 +145,7 @@ test('branded PDF includes complete sections through 05 and remains under 1 MB',
   assert.deepEqual(pdf.sections, ASSESSMENT_PDF_SECTIONS)
 })
 
-test('worker generates one PDF, sends independently and preserves an ambiguous customer outcome', async () => {
+test('worker sends independent versioned HTML reports and preserves ambiguous outcomes without attachments', async () => {
   const snapshot = calculateOpportunity(input())
   const row = {
     assessment_id: '11111111-1111-4111-8111-111111111111', full_name: 'Sample Customer', company: 'Example Company',
@@ -87,22 +183,22 @@ test('worker generates one PDF, sends independently and preserves an ambiguous c
   } } }
   await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: row.assessment_id }, resources, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info: (_name, record) => logs.push(record), warn: () => {} })
   assert.equal(sent.length, 2)
-  assert.equal(sent[0].attachments[0].contentBytes, sent[1].attachments[0].contentBytes)
+  assert.equal(sent[0].bodyContentType, 'HTML')
+  assert.equal(sent[1].bodyContentType, 'HTML')
+  assert.match(sent[0].subject, /Executive Opportunity Assessment \| Example Company/)
+  assert.match(sent[1].subject, /Proof of Concept Enquiry \| Example Company \|/)
+  assert.equal(Object.hasOwn(sent[0], 'attachments'), false)
+  assert.equal(Object.hasOwn(sent[1], 'attachments'), false)
+  assert.match(sent[0].body, /01 \| Financial value/)
+  assert.match(sent[0].body, /05 \| From opportunity to outcome/)
+  assert.match(sent[1].body, /Internal lead intelligence/)
   assert.equal(row.customer_email_status, 'unknown')
   assert.equal(row.arup_email_status, 'unknown', 'Graph accepted but SQL status update failed')
   assert.equal(row.customer_email_attempts, 1)
   assert.equal(row.arup_email_attempts, 1)
-  assert.equal(logs.filter((item) => item.stage === 'pdf_generation').length, 1)
+  assert.ok(logs.filter((item) => item.templateVersion === ASSESSMENT_HTML_TEMPLATE_VERSION).length >= 1)
   await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: row.assessment_id }, resources, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info: () => {}, warn: () => {} })
   assert.equal(sent.length, 2, 'duplicate queue delivery must not resend either recipient')
-})
-
-test('PDF generation failure leaves recipients unclaimed and sends no email', async () => {
-  const row={assessment_id:'11111111-1111-4111-8111-111111111111',snapshot_json:'{}',created_at:new Date().toISOString(),customer_email_status:'pending',arup_email_status:'pending'}
-  let sends=0; let claims=0
-  const store={async query({statements}) { if(statements[0].sql.includes('SELECT TOP (1) *')) return {rows:[row]}; if(statements[0].sql.includes("='sending'")){claims++;return {rows:[]}}; return {rows:[]} }}
-  await assert.rejects(processOpportunityAssessmentMessage({type:'opportunity_assessment',version:1,assessmentId:row.assessment_id},{stores:{ledgerline:store},mail:{async sendMail(){sends++}}},{LEDGERLINE_CALCULATOR_PROCESSING_ENABLED:'true'},{info(){},warn(){}}))
-  assert.equal(claims,0); assert.equal(sends,0)
 })
 
 test('worker interruption after customer acceptance leaves Arup pending for independent recovery', async () => {
@@ -197,6 +293,7 @@ test('submission recalculates on the server and publishes a versioned message', 
   const response = await handler(request, { log() {}, warn() {}, error() {} })
   assert.equal(response.status, 202)
   assert.ok(Math.abs(savedSnapshot.metrics.annual.net - 39000) < 1e-8)
+  assert.equal(savedSnapshot.reportTemplateVersion, ASSESSMENT_PDF_TEMPLATE_VERSION)
   assert.equal(messages.length, 1)
   assert.deepEqual(messages[0], { type: 'opportunity_assessment', version: 1, assessmentId: response.jsonBody.assessmentId })
 })
