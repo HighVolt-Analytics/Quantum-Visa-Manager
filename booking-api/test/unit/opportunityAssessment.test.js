@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto'
 import test from 'node:test'
 import { GraphError } from '../../src/lib/graph.js'
 import { calculateOpportunity, validateCalculatorInputs } from '../../src/lib/v2/calculatorModel.js'
+import { serviceFrom } from '../../src/lib/v2/handlers.js'
 import { ASSESSMENT_PDF_SECTIONS, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
 import { boundedCalculatorLimit, makeCalculatorAssessmentPdfHandler, makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
 import { OpportunityAssessmentStore } from '../../src/lib/v2/opportunityAssessmentStore.js'
@@ -212,7 +213,7 @@ test('calculator verification diagnostics are private, allowlisted and use an in
       rateLimited: async () => ({ limited: false }),
       verifyTurnstile: async (args) => {
         verifyArgs = args
-        return { ok: false, reason: 'action', diagnostics: { errorCodes: ['timeout-or-duplicate', 'not-allowlisted'], hostnameMatched: true, actionMatched: false } }
+        return { ok: false, reason: 'action', diagnostics: { errorCodes: ['timeout-or-duplicate', 'not-allowlisted'], hostnameMatched: true, actionMatched: false, expectedAction: 'book_demo', receivedAction: 'opportunity_assessment' } }
       },
     }) },
   )
@@ -233,8 +234,73 @@ test('calculator verification diagnostics are private, allowlisted and use an in
   assert.match(warnings[0], /cloudflareErrorCodes=timeout-or-duplicate/)
   assert.match(warnings[0], /hostnameMatched=true/)
   assert.match(warnings[0], /actionMatched=false/)
+  assert.match(warnings[0], /expectedAction=book_demo/)
+  assert.match(warnings[0], /receivedAction=opportunity_assessment/)
   assert.match(warnings[0], /tokenLength=2048/)
   for (const privateValue of [token, 'Private Customer', 'Private Company', 'private.customer@example.com', '203.0.113.8', requestIdempotencyKey]) {
     assert.equal(warnings[0].includes(privateValue), false)
+  }
+})
+
+test('calculator action contract accepts current and pre-hotfix widget actions only on calculator submission', async () => {
+  const originalFetch = globalThis.fetch
+  const siteverifyActions = []
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, 'https://challenges.cloudflare.com/turnstile/v0/siteverify')
+    const form = new URLSearchParams(init.body)
+    const receivedAction = form.get('response').split(':').at(-1)
+    siteverifyActions.push(receivedAction)
+    return new Response(JSON.stringify({ success: true, hostname: 'ledgerline.test', action: receivedAction }), { status: 200 })
+  }
+  try {
+    const env = () => ({
+      LEDGERLINE_CALCULATOR_ENABLED: 'true',
+      BOOKING_V2_ENABLED_LEDGERLINE: 'true',
+      BOOKING_ORIGINS_LEDGERLINE: 'https://ledgerline.test',
+      TURNSTILE_SECRET: 'test-secret',
+    })
+    const store = { async query({ statements }) {
+      const params = statements[0].params
+      return { rows: [{ result: 'accepted', assessment_id: params.assessmentId }] }
+    } }
+    let service
+    const handler = makeOpportunityAssessmentSubmissionHandler(
+      () => ({ store, stores: { ledgerline: store }, enqueueEnquiryNotification: async () => {} }),
+      env,
+      { serviceFactory: (resources, current, log) => {
+        service = serviceFrom(resources, current, log).service
+        service.rateLimited = async () => ({ limited: false })
+        return service
+      } },
+    )
+    const submit = async (action, keySuffix) => handler(new Request('https://function.test/api/v2/calculator/assessments', {
+      method: 'POST',
+      headers: { origin: 'https://ledgerline.test', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Synthetic User',
+        company: 'Synthetic Company',
+        workEmail: 'synthetic@example.test',
+        turnstileToken: `mock-turnstile:${action}`,
+        idempotencyKey: `22222222-2222-4222-8222-22222222222${keySuffix}`,
+        inputs: input(),
+      }),
+    }), { log() {}, warn() {}, error() {} })
+    const currentWidget = await submit('book_demo', '1')
+    const previousWidget = await submit('opportunity_assessment', '2')
+    const unknownWidget = await submit('unexpected_action', '3')
+    assert.equal(currentWidget.status, 202, 'the live calculator widget action matches the backend default')
+    assert.equal(previousWidget.status, 202, 'an already-open pre-hotfix calculator can finish with its known legacy action')
+    assert.equal(unknownWidget.status, 403, 'unrecognized actions remain rejected')
+    assert.deepEqual(siteverifyActions, ['book_demo', 'opportunity_assessment', 'unexpected_action'])
+
+    const ordinaryBookingOrEnquiry = await service.verifyTurnstile({
+      token: 'mock-turnstile:opportunity_assessment',
+      remoteIp: 'unknown',
+      idempotencyKey: '33333333-3333-4333-8333-333333333333',
+      expectedHostnames: ['ledgerline.test'],
+    })
+    assert.equal(ordinaryBookingOrEnquiry.reason, 'action', 'non-calculator workflows still require the configured book_demo action')
+  } finally {
+    globalThis.fetch = originalFetch
   }
 })

@@ -93,7 +93,7 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
         // idempotency key is for SQL acceptance, and a retried request may carry a
         // fresh Turnstile token that must not reuse Siteverify's prior result.
         const verificationIdempotencyKey = randomUUID()
-        const verified = await service.verifyTurnstile({ token, remoteIp: ip, idempotencyKey: verificationIdempotencyKey, expectedHostnames: siteTurnstileHostnames(allowed) })
+        const verified = await service.verifyTurnstile({ token, remoteIp: ip, idempotencyKey: verificationIdempotencyKey, expectedHostnames: siteTurnstileHostnames(allowed), calculator: true })
         if (!verified.ok) {
           const allowedReasons = new Set(['missing', 'rejected', 'hostname', 'action', 'unavailable'])
           const reason = allowedReasons.has(verified.reason) ? verified.reason : 'unknown'
@@ -105,6 +105,8 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
             cloudflareErrorCodes: codes || 'none',
             hostnameMatched: verified.diagnostics?.hostnameMatched,
             actionMatched: verified.diagnostics?.actionMatched,
+            expectedAction: verified.diagnostics?.expectedAction,
+            receivedAction: verified.diagnostics?.receivedAction,
             tokenLength: token.length,
           })
           return respond(reason === 'unavailable' ? 503 : 403, { status: reason === 'unavailable' ? 'verification_unavailable' : 'verification_failed' })
