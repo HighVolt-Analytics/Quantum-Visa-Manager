@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { GraphError } from '../graph.js'
 import { clientIp, corsPreflight, json } from '../http.js'
@@ -30,6 +30,10 @@ async function readBoundedBody(request, maxBytes) {
 }
 // eslint-disable-next-line no-control-regex
 const clean = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : ''
+export function boundedCalculatorLimit(value, fallback, max) {
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= max ? parsed : fallback
+}
 function staffUnauthorized(request, cfg) {
   if (!cfg.staffToken) return json(503, { status: 'unconfigured' })
   const header = request.headers.get('authorization') || ''
@@ -91,10 +95,9 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
       }
       const snapshot = { ...calculateOpportunity(body.inputs), reportTemplateVersion: ASSESSMENT_PDF_TEMPLATE_VERSION }
       const repo = new OpportunityAssessmentStore(store, { log })
-      const boundedLimit = (name, fallback, max) => { const raw = Number(current[name]); return Number.isInteger(raw) && raw >= 1 && raw <= max ? raw : fallback }
       const created = await repo.create({ assessmentId: randomUUID(), idempotencyKey, fullName, company, workEmail, snapshot,
-        globalDailyLimit: boundedLimit('LEDGERLINE_CALCULATOR_GLOBAL_DAILY_LIMIT', 20, 100),
-        recipientDailyLimit: boundedLimit('LEDGERLINE_CALCULATOR_RECIPIENT_DAILY_LIMIT', 3, 10) })
+        globalDailyLimit: boundedCalculatorLimit(current.LEDGERLINE_CALCULATOR_GLOBAL_DAILY_LIMIT, 20, 100),
+        recipientDailyLimit: boundedCalculatorLimit(current.LEDGERLINE_CALCULATOR_RECIPIENT_DAILY_LIMIT, 3, 10) })
       if (created.result === 'duplicate') {
         let prior
         try { prior = JSON.parse(created.row.snapshot_json) } catch { return respond(503, { status: 'unavailable' }) }
@@ -215,11 +218,19 @@ export function makeCalculatorAssessmentPdfHandler(getResources, env = () => pro
     if (denied) return denied
     const id = request.params?.assessmentId || ''
     if (!UUID_RE.test(id)) return json(400, { status: 'invalid' })
-    const token = (request.headers.get('authorization') || '').slice(7)
+    const identity = request.headers.get('x-staff-identity') || ''
+    const identityTimestamp = request.headers.get('x-staff-identity-time') || ''
+    const identitySignature = request.headers.get('x-staff-identity-signature') || ''
+    const secret = cfg.staffToken
+    const expectedSignature = createHmac('sha256', secret).update(`pdf\n${identity}\n${identityTimestamp}`).digest('hex')
+    const receivedSignature = Buffer.from(identitySignature)
+    const expected = Buffer.from(expectedSignature)
+    const timestamp = Number(identityTimestamp)
+    if (!identity || !Number.isFinite(timestamp) || Math.abs(Date.now() - timestamp) > 300_000 || receivedSignature.length !== expected.length || !timingSafeEqual(receivedSignature, expected)) return json(401, { status: 'unauthorized' })
     const resources = getResources()
     const service = serviceFactory?.(resources, env(), createLogger())
     if (service) {
-      const user = await service.rateLimited('ledgerline', 'calculator-pdf-user', token)
+      const user = await service.rateLimited('ledgerline', 'calculator-pdf-user', identity)
       const global = await service.rateLimited('ledgerline', 'calculator-pdf-global', 'global')
       if (user.limited || global.limited) return json(429, { status: 'rate_limited' }, { 'Retry-After': String(Math.max(user.retryAfterSeconds || 0, global.retryAfterSeconds || 0)) })
     }
@@ -228,8 +239,13 @@ export function makeCalculatorAssessmentPdfHandler(getResources, env = () => pro
     try {
       const row = await new OpportunityAssessmentStore(resources.stores?.ledgerline).byId(id)
       if (!row) return json(404, { status: 'not_found' })
-      const generated = await pdfGenerator({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
-      return new Response(generated.buffer, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="LedgerLine-Assessment-${row.assessment_id}.pdf"`, 'Content-Length': String(generated.bytes), 'Cache-Control': 'private, no-store' } })
+      const repo = new OpportunityAssessmentStore(resources.stores?.ledgerline)
+      const holder = randomUUID()
+      if (!await repo.acquirePdfGenerationSlot(holder)) return json(429, { status: 'generation_busy' }, { 'Retry-After': '5' })
+      try {
+        const generated = await pdfGenerator({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
+        return new Response(generated.buffer, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="LedgerLine-Assessment-${row.assessment_id}.pdf"`, 'Content-Length': String(generated.bytes), 'Cache-Control': 'private, no-store' } })
+      } finally { await repo.releasePdfGenerationSlot(holder).catch(() => {}) }
     } catch { return json(500, { status: 'error' }) }
     finally { activePdfGenerations-- }
   }

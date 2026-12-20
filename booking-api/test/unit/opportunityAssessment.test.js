@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
 import test from 'node:test'
 import { GraphError } from '../../src/lib/graph.js'
 import { calculateOpportunity, validateCalculatorInputs } from '../../src/lib/v2/calculatorModel.js'
 import { ASSESSMENT_PDF_SECTIONS, generateOpportunityAssessmentPdf, MAX_ASSESSMENT_PDF_BYTES } from '../../src/lib/v2/opportunityAssessmentPdf.js'
-import { makeCalculatorAssessmentPdfHandler, makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
+import { boundedCalculatorLimit, makeCalculatorAssessmentPdfHandler, makeOpportunityAssessmentSubmissionHandler, processOpportunityAssessmentMessage } from '../../src/lib/v2/opportunityAssessmentHandlers.js'
 import { OpportunityAssessmentStore } from '../../src/lib/v2/opportunityAssessmentStore.js'
 
 const input = (country = 'AU', invoices = 1000) => ({ country, currency: { AU: 'AUD', US: 'USD', SG: 'SGD', IN: 'INR' }[country], invoices, minutes: 10, cost: { AU: 4800, US: 6000, SG: 5500, IN: 30000 }[country], reduction: 80, delay: 6 })
@@ -69,11 +70,15 @@ test('worker generates one PDF, sends independently and preserves an ambiguous c
         return { rows: [structuredClone(row)] }
       }
       if (sql.includes('SET customer_email_status=@status')) row.customer_email_status = statements[0].params.status
-      else if (sql.includes('SET arup_email_status=@status')) row.arup_email_status = statements[0].params.status
+      else if (sql.includes('SET arup_email_status=@status')) {
+        if (failArupSuccessStatus && statements[0].params.status === 'sent') { failArupSuccessStatus = false; throw new Error('injected_sql_status_failure') }
+        row.arup_email_status = statements[0].params.status
+      }
       return { rows: [] }
     },
   }
   const sent = []
+  let failArupSuccessStatus = true
   const logs = []
   const resources = { stores: { ledgerline: store }, mail: { async sendMail(message) {
     sent.push(message)
@@ -83,10 +88,20 @@ test('worker generates one PDF, sends independently and preserves an ambiguous c
   assert.equal(sent.length, 2)
   assert.equal(sent[0].attachments[0].contentBytes, sent[1].attachments[0].contentBytes)
   assert.equal(row.customer_email_status, 'unknown')
-  assert.equal(row.arup_email_status, 'sent')
+  assert.equal(row.arup_email_status, 'unknown', 'Graph accepted but SQL status update failed')
   assert.equal(row.customer_email_attempts, 1)
   assert.equal(row.arup_email_attempts, 1)
   assert.equal(logs.filter((item) => item.stage === 'pdf_generation').length, 1)
+  await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: row.assessment_id }, resources, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info: () => {}, warn: () => {} })
+  assert.equal(sent.length, 2, 'duplicate queue delivery must not resend either recipient')
+})
+
+test('PDF generation failure leaves recipients unclaimed and sends no email', async () => {
+  const row={assessment_id:'11111111-1111-4111-8111-111111111111',snapshot_json:'{}',created_at:new Date().toISOString(),customer_email_status:'pending',arup_email_status:'pending'}
+  let sends=0; let claims=0
+  const store={async query({statements}) { if(statements[0].sql.includes('SELECT TOP (1) *')) return {rows:[row]}; if(statements[0].sql.includes("='sending'")){claims++;return {rows:[]}}; return {rows:[]} }}
+  await assert.rejects(processOpportunityAssessmentMessage({type:'opportunity_assessment',version:1,assessmentId:row.assessment_id},{stores:{ledgerline:store},mail:{async sendMail(){sends++}}},{LEDGERLINE_CALCULATOR_PROCESSING_ENABLED:'true'},{info(){},warn(){}}))
+  assert.equal(claims,0); assert.equal(sends,0)
 })
 
 test('public calculator feature is disabled by default before dependencies are used', async () => {
@@ -104,7 +119,8 @@ test('PDF retrieval requires staff auth and applies per-user and global request 
   const makeRequest = (headers = {}) => Object.assign(new Request('https://f.test/pdf', { headers }), { params: { assessmentId: '11111111-1111-4111-8111-111111111111' } })
   const noAuth = await limited(makeRequest())
   assert.equal(noAuth.status, 401)
-  const repeated = await limited(makeRequest({ authorization: 'Bearer staff-token' }))
+  const identity='reviewer@example.test'; const identityTime=String(Date.now()); const signature=createHmac('sha256','staff-token').update(`pdf\n${identity}\n${identityTime}`).digest('hex')
+  const repeated = await limited(makeRequest({ authorization: 'Bearer staff-token', 'x-staff-identity': identity, 'x-staff-identity-time': identityTime, 'x-staff-identity-signature': signature }))
   assert.equal(repeated.status, 429)
   assert.equal(calls, 0)
 })
@@ -118,6 +134,16 @@ test('SQL acceptance query serializes all instances and enforces global and reci
   assert.match(statement, /COUNT_BIG\(1\).*>= @globalDailyLimit/s)
   assert.match(statement, /recipient_hash=@recipientHash.*>= @recipientDailyLimit/s)
   assert.match(statement, /SYSUTCDATETIME/)
+})
+
+test('quota settings enforce defaults and every lower/upper bound', () => {
+  assert.equal(boundedCalculatorLimit(undefined,20,100),20)
+  assert.equal(boundedCalculatorLimit('1',20,100),1)
+  assert.equal(boundedCalculatorLimit('100',20,100),100)
+  for (const bad of ['0','101','1.5','abc','-1']) assert.equal(boundedCalculatorLimit(bad,20,100),20)
+  assert.equal(boundedCalculatorLimit('1',3,10),1)
+  assert.equal(boundedCalculatorLimit('10',3,10),10)
+  for (const bad of ['0','11','1.2','abc']) assert.equal(boundedCalculatorLimit(bad,3,10),3)
 })
 
 test('submission recalculates on the server and publishes a versioned message', async () => {

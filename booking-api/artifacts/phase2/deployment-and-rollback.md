@@ -31,3 +31,40 @@ Use existing Function executions and duration, memory, queue enqueue/dequeue/deq
 ## Unverified deployment blockers
 
 Production Graph application/delegated permissions and sender authorization, subscription/regional Flex and storage prices, residual shared grants, actual NAT/egress route, Application Insights ingestion and production load/concurrency remain to be confirmed. The local SQL integration test must pass against a dedicated disposable SQL Server database before database deployment approval.
+
+## Local SQL Server and Azurite commands
+
+After Docker Desktop's Linux engine is running, from PowerShell:
+
+```powershell
+# SQL Server 2022 Developer container; local/synthetic only
+$env:PHASE3_SA_PASSWORD = 'Replace-With-Local-Only-Strong-Password!7'
+docker run --name phase3-sql --rm -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD=$env:PHASE3_SA_PASSWORD -p 1433:1433 -d mcr.microsoft.com/mssql/server:2022-latest
+docker exec phase3-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P $env:PHASE3_SA_PASSWORD -C -Q "CREATE DATABASE highvolt_phase3_test"
+cd C:\Users\Welcome\.codex\worktrees\phase2-qvm\booking-api
+$env:PHASE3_SQL_TEST_CONNECTION_STRING = "Server=localhost,1433;Database=highvolt_phase3_test;User Id=sa;Password=$env:PHASE3_SA_PASSWORD;Encrypt=False;TrustServerCertificate=True"
+npm run test:sql
+```
+
+The integration runner splits the SQL file on standalone `GO` lines and executes each batch separately. The SQL test-name pattern selects the SQL parent test; Node runs its nested assertions with that selected parent. A missing SQL connection causes an explicit skip, not a pass.
+
+For existing Azurite integration tests, start the repository-pinned emulator in a second terminal:
+
+```powershell
+cd C:\Users\Welcome\.codex\worktrees\phase2-qvm\booking-api
+npx azurite --silent --location .\.azurite --debug .\.azurite\debug.log
+```
+
+Then run in the first terminal:
+
+```powershell
+npm run test:integration
+```
+
+Stop the local container with `docker stop phase3-sql` (or let `--rm` remove it on stop). All records/database names are synthetic. Never set `PHASE3_SQL_TEST_CONNECTION_STRING` to production.
+
+## Frontend parity review evidence
+
+`public/opportunity-calculator/model.js` retains the deployed page's 160-hour month, 8-hour workday, 20,000 invoice cap, 80% default reduction, country costs/subscriptions/variable invoice costs, annualization, ROI, FTE and cost-reduction formulas. Country config is AU/AUD, US/USD, SG/SGD and IN/INR; frontend regression tests cover each and zero-volume behavior. Backend model tests independently compare formulas, validate all four country/currency pairs and bounds. The existing page retains Copy my results, Book a call, calculator controls and the report content through section 05. Lead retry retains the idempotency key for identical details and rotates it if contact/calculator details change; the Turnstile client prepares, expires/resets and refreshes tokens before retry. Feature-disabled runtime/API responses show a disabled/unavailable state and do not claim that email has already been sent; acceptance says the request is queued/accepted.
+
+The report PDF's sections through 05 are asserted by its generator's versioned section manifest and are included in the four-page sample PDF. The additional backend test above-the-UI model is a duplicate implementation, so regression tests provide formula parity evidence; they do not substitute for a live production browser screenshot.

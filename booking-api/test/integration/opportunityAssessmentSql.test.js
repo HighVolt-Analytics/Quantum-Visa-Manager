@@ -13,7 +13,8 @@ test('Phase 3 SQL integration (isolated SQL Server required)', { skip: !enabled 
   const db = await pool.request().query('SELECT DB_NAME() AS name')
   assert.match(db.recordset[0].name, /phase3.*test|test.*phase3/i, 'database name must clearly identify an isolated Phase 3 test database')
   try {
-    await pool.request().batch(await readFile(new URL('../../sql/002_opportunity_assessments.sql', import.meta.url), 'utf8'))
+    const migration = await readFile(new URL('../../sql/002_opportunity_assessments.sql', import.meta.url), 'utf8')
+    for (const batch of migration.split(/^\s*GO\s*$/gim).map((part) => part.trim()).filter(Boolean)) await pool.request().batch(batch)
     await pool.request().query("DELETE dbo.opportunity_assessments WHERE company='Isolated SQL Test' OR company='x'")
     const adapter = { async query({ statements }) { const s=statements[0]; const req=pool.request(); for(const [k,v] of Object.entries(s.params||{})) req.input(k,v); const r=await req.batch(s.sql); return { rows:r.recordset||[] } } }
     const store = new OpportunityAssessmentStore(adapter)
