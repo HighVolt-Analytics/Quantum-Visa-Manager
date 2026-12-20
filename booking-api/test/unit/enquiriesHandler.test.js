@@ -42,6 +42,9 @@ function makeHarness({ turnstileSuccess = true, queueFailure = false, graphDelay
     if (/SELECT TOP \(@limit\) notification_type/i.test(sql)) {
       return { rows: [...enquiries.values()].filter((row) => row.email_status === 'pending' && row.email_attempts < 3).slice(0, params.limit).map((row) => ({ notification_type: 'enquiry', notification_id: row.enquiry_id })) }
     }
+    if (/SELECT TOP \(@limit\) enquiry_id/i.test(sql)) {
+      return { rows: [...enquiries.values()].filter((row) => row.email_status === 'pending' && row.email_attempts < 3).slice(0, params.limit).map((row) => ({ enquiry_id: row.enquiry_id, email_status: row.email_status })) }
+    }
     if (/UPDATE dbo\.enquiries SET email_status = 'unknown'/.test(sql)) {
       const row = params.id ? enquiries.get(params.id) : null
       if (row) row.email_status = 'unknown'

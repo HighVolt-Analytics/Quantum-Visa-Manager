@@ -79,7 +79,7 @@ test('worker generates one PDF, sends independently and preserves an ambiguous c
     sent.push(message)
     if (message.to === 'sample.customer@example.com') throw new GraphError('timeout', { retryable: true, uncertain: true })
   } } }
-  await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: row.assessment_id }, resources, {}, { info: (_name, record) => logs.push(record), warn: () => {} })
+  await processOpportunityAssessmentMessage({ type: 'opportunity_assessment', version: 1, assessmentId: row.assessment_id }, resources, { LEDGERLINE_CALCULATOR_PROCESSING_ENABLED: 'true' }, { info: (_name, record) => logs.push(record), warn: () => {} })
   assert.equal(sent.length, 2)
   assert.equal(sent[0].attachments[0].contentBytes, sent[1].attachments[0].contentBytes)
   assert.equal(row.customer_email_status, 'unknown')

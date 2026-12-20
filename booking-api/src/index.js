@@ -70,7 +70,7 @@ app.storageQueue('v2EnquiryNotification', {
 app.timer('v2EnquiryNotificationRecovery', {
   schedule: '0 */5 * * * *',
   runOnStartup: false,
-  handler: makeV2EnquiryNotificationRecoveryHandler(resources),
+  handler: makeV2EnquiryNotificationRecoveryHandler(resources, () => process.env),
 })
 
 app.http('v2OpportunityAssessment', {

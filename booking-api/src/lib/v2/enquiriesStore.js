@@ -63,26 +63,18 @@ export class EnquiriesStore {
       ORDER BY created_at ASC`, { limit }, 'sql_notification_backlog')
     return result.rows || []
   }
-  async recoverableNotifications(limit = 20) {
-    const result = await this.query(`
-      UPDATE dbo.enquiries SET email_status='unknown',updated_at=SYSUTCDATETIME()
-        WHERE site='ledgerline' AND email_status='sending' AND updated_at<DATEADD(minute,-5,SYSUTCDATETIME());
-      UPDATE dbo.opportunity_assessments SET
-        customer_email_status=CASE WHEN customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 'unknown' ELSE customer_email_status END,
-        customer_email_retryable=CASE WHEN customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 0 ELSE customer_email_retryable END,
-        arup_email_status=CASE WHEN arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 'unknown' ELSE arup_email_status END,
-        arup_email_retryable=CASE WHEN arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 0 ELSE arup_email_retryable END,
-        updated_at=SYSUTCDATETIME()
-        WHERE (customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME())) OR (arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()));
-      SELECT TOP (@limit) notification_type,notification_id FROM (
-        SELECT 'enquiry' AS notification_type,enquiry_id AS notification_id,created_at FROM dbo.enquiries
-          WHERE site='ledgerline' AND email_attempts<3 AND (email_status='pending' OR (email_status='failed' AND updated_at<DATEADD(second,-60,SYSUTCDATETIME())))
-        UNION ALL
-        SELECT 'opportunity_assessment',assessment_id,created_at FROM dbo.opportunity_assessments
-          WHERE customer_email_status='pending' OR arup_email_status='pending'
-            OR (customer_email_status='failed' AND customer_email_retryable=1 AND customer_email_attempts<3 AND customer_email_updated_at<DATEADD(second,-CASE WHEN customer_email_attempts=1 THEN 60 WHEN customer_email_attempts=2 THEN 120 ELSE 240 END,SYSUTCDATETIME()))
-            OR (arup_email_status='failed' AND arup_email_retryable=1 AND arup_email_attempts<3 AND arup_email_updated_at<DATEADD(second,-CASE WHEN arup_email_attempts=1 THEN 60 WHEN arup_email_attempts=2 THEN 120 ELSE 240 END,SYSUTCDATETIME()))
-      ) pending ORDER BY created_at ASC`, { limit }, 'sql_notification_recovery_scan')
+  async recoverableAssessments(limit = 20) {
+    const result = await this.query(`UPDATE dbo.opportunity_assessments SET
+      customer_email_status=CASE WHEN customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 'unknown' ELSE customer_email_status END,
+      customer_email_retryable=CASE WHEN customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 0 ELSE customer_email_retryable END,
+      arup_email_status=CASE WHEN arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 'unknown' ELSE arup_email_status END,
+      arup_email_retryable=CASE WHEN arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 0 ELSE arup_email_retryable END,
+      updated_at=SYSUTCDATETIME()
+      WHERE (customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME())) OR (arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()));
+      SELECT TOP (@limit) 'opportunity_assessment' AS notification_type,assessment_id AS notification_id FROM dbo.opportunity_assessments
+      WHERE customer_email_status='pending' OR arup_email_status='pending'
+        OR (customer_email_status='failed' AND customer_email_retryable=1 AND customer_email_attempts<3 AND customer_email_updated_at<DATEADD(second,-CASE WHEN customer_email_attempts=1 THEN 60 WHEN customer_email_attempts=2 THEN 120 ELSE 240 END,SYSUTCDATETIME()))
+        OR (arup_email_status='failed' AND arup_email_retryable=1 AND arup_email_attempts<3 AND arup_email_updated_at<DATEADD(second,-CASE WHEN arup_email_attempts=1 THEN 60 WHEN arup_email_attempts=2 THEN 120 ELSE 240 END,SYSUTCDATETIME())) ORDER BY created_at`, { limit }, 'sql_assessment_recovery_scan')
     return result.rows || []
   }
 }

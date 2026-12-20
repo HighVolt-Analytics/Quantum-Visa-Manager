@@ -65,11 +65,11 @@ export function graphClient(getToken, fetchImpl = fetch, onTiming) {
     if (res.status === 204) return null
     const data = await res.json().catch(() => null)
     if (!res.ok) {
-      const retryable = res.status === 429 || res.status >= 500
+      const retryable = res.status >= 500
       throw new GraphError(data?.error?.code || `http_${res.status}`, {
         status: res.status,
         retryable,
-        // Graph 429 is an explicit rejection and is safe to retry later; a 5xx may have accepted a POST before failing.
+        // Preserve the existing shared-client behavior for booking and enquiry workflows.
         uncertain: res.status >= 500 && method !== 'GET',
       })
     }
@@ -272,13 +272,16 @@ export function makeV2EnquiryNotificationHandler(getResources, env = () => proce
     const started = performance.now()
     try {
       const body = typeof message === 'string' ? JSON.parse(message) : message
-      if (body?.type === 'opportunity_assessment') {
+      if (body && Object.keys(body).length === 2 && body.type === 'opportunity_assessment' && body.version === 1 && ENQUIRY_UUID.test(body.assessmentId || '')) {
+        const settings = env()
+        if (settings.LEDGERLINE_CALCULATOR_PROCESSING_ENABLED !== 'true' || settings.LEDGERLINE_CALCULATOR_EMERGENCY_STOP === 'true') throw new Error('calculator_processing_disabled')
         const resources = getResources()
         resources.mail ||= resources.getToken ? graphClient(resources.getToken) : null
         if (!resources.mail) throw new Error('graph_unconfigured')
         await processOpportunityAssessmentMessage(body, resources, env(), log)
         return
       }
+      if (!body || typeof body !== 'object' || Object.keys(body).length !== 1 || typeof body.enquiryId !== 'string') throw new Error('invalid_enquiry_message')
       const id = body?.enquiryId
       if (!ENQUIRY_UUID.test(id || '')) throw new Error('invalid_enquiry_message')
       const cfg = readV2Config(env())
@@ -298,14 +301,21 @@ export function makeV2EnquiryNotificationHandler(getResources, env = () => proce
 }
 
 /** Recovery for durable SQL rows whose queue publish failed or was lost. */
-export function makeV2EnquiryNotificationRecoveryHandler(getResources) {
+export function makeV2EnquiryNotificationRecoveryHandler(getResources, env = () => process.env) {
   return async (_timer, context) => {
     const log = createLogger(context)
     const started = performance.now()
     try {
       const resources = getResources()
       const repo = new EnquiriesStore(resources.stores?.ledgerline, { log })
-      const rows = await repo.recoverableNotifications(20)
+      const legacyRows = await repo.pendingNotifications(20)
+      let assessmentRows = []
+      const settings = env()
+      if (settings.LEDGERLINE_CALCULATOR_PROCESSING_ENABLED === 'true' && settings.LEDGERLINE_CALCULATOR_EMERGENCY_STOP !== 'true') {
+        try { assessmentRows = await repo.recoverableAssessments(20) }
+        catch (err) { log.warn('v2_assessment_recovery_unavailable', { code: errorCode(err) }) }
+      }
+      const rows = [...legacyRows.map((row) => ({ notification_type: 'enquiry', notification_id: row.enquiry_id })), ...assessmentRows]
       let queued = 0
       for (const row of rows) {
         if (row.notification_type === 'opportunity_assessment') {

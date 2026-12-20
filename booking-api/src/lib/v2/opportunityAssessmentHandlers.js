@@ -11,6 +11,21 @@ import { OpportunityAssessmentStore } from './opportunityAssessmentStore.js'
 const INTERNAL_RECIPIENT = 'arup@highvolt.tech'
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+async function readBoundedBody(request, maxBytes) {
+  if (!request.body) return ''
+  const reader = request.body.getReader()
+  const chunks = []; let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > maxBytes) { await reader.cancel(); throw new Error('request_body_too_large') }
+      chunks.push(Buffer.from(value))
+    }
+  } finally { reader.releaseLock() }
+  return Buffer.concat(chunks, size).toString('utf8')
+}
 // eslint-disable-next-line no-control-regex
 const clean = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : ''
 function staffUnauthorized(request, cfg) {
@@ -34,12 +49,14 @@ export function makeOpportunityAssessmentSubmissionHandler(getResources, env = (
     if (request.method === 'OPTIONS') return corsPreflight(origin, allowed)
     try {
       if (current.LEDGERLINE_CALCULATOR_ENABLED !== 'true') return respond(404, { status: 'disabled' })
+      if (!origin || !allowed.includes(origin)) return respond(403, { status: 'forbidden' })
+      if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') || '')) return respond(415, { status: 'unsupported_media_type' })
       if (Number(request.headers.get('content-length') || 0) > 12288) return respond(413, { status: 'invalid', fields: ['body'] })
-      const raw = await request.text()
-      if (Buffer.byteLength(raw, 'utf8') > 12288) return respond(413, { status: 'invalid', fields: ['body'] })
+      let raw
+      try { raw = await readBoundedBody(request, 12288) } catch { return respond(413, { status: 'invalid', fields: ['body'] }) }
       let body
       try { body = JSON.parse(raw) } catch { return respond(400, { status: 'invalid', fields: ['body'] }) }
-      if (!origin || !allowed.includes(origin)) return respond(403, { status: 'forbidden' })
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(400, { status: 'invalid', fields: ['body'] })
       const gate = publicWriteGate(cfg, 'ledgerline', origin)
       if (!gate.ok) return respond(gate.httpStatus, gate.body)
       const fullName = clean(body.fullName, 160)
@@ -142,11 +159,10 @@ async function sendClaimedRecipient({ claimed, recipient, repo, resources, sende
 
 export async function processOpportunityAssessmentMessage(message, resources, env, log) {
   if (message?.type !== 'opportunity_assessment' || message?.version !== 1 || !UUID_RE.test(message.assessmentId || '')) throw new Error('invalid_assessment_message')
+  if (env?.LEDGERLINE_CALCULATOR_PROCESSING_ENABLED !== 'true' || env?.LEDGERLINE_CALCULATOR_EMERGENCY_STOP === 'true') throw new Error('calculator_processing_disabled')
   const row = await new OpportunityAssessmentStore(resources.stores?.ledgerline, { log }).byId(message.assessmentId)
   if (!row) return
   const repo = new OpportunityAssessmentStore(resources.stores.ledgerline, { log })
-  const [customerClaim, arupClaim] = await Promise.all([repo.claim(row.assessment_id, 'customer'), repo.claim(row.assessment_id, 'arup')])
-  if (!customerClaim && !arupClaim) return
   let pdf
   try {
     pdf = await generateOpportunityAssessmentPdf({ customer: row, snapshot: JSON.parse(row.snapshot_json), assessmentId: row.assessment_id, now: new Date(row.created_at) })
@@ -159,7 +175,10 @@ export async function processOpportunityAssessmentMessage(message, resources, en
     return
   }
   const sender = readV2Config(env).notifySender
+  const customerClaim = await repo.claim(row.assessment_id, 'customer')
   if (customerClaim) await sendClaimedRecipient({ claimed: customerClaim, recipient: 'customer', repo, resources, sender, log, pdfBuffer: pdf.buffer })
+  // Claim Arup only immediately before its Graph request so an interruption cannot strand it in sending.
+  const arupClaim = await repo.claim(row.assessment_id, 'arup')
   if (arupClaim) await sendClaimedRecipient({ claimed: arupClaim, recipient: 'arup', repo, resources, sender, log, pdfBuffer: pdf.buffer })
 }
 
