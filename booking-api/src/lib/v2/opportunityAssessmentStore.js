@@ -44,6 +44,15 @@ export class OpportunityAssessmentStore {
     const result = await this.query('SELECT TOP (1) * FROM dbo.opportunity_assessments WHERE assessment_id=@id', { id }, 'sql_assessment_lookup')
     return result.rows?.[0] || null
   }
+  async acquirePdfGenerationSlot(holderId) {
+    const r = await this.query(`UPDATE TOP (1) dbo.opportunity_pdf_generation_slots WITH (UPDLOCK,READPAST,ROWLOCK)
+      SET holder_id=@holder, expires_at=DATEADD(minute,2,SYSUTCDATETIME()) OUTPUT INSERTED.slot_id
+      WHERE holder_id IS NULL OR expires_at<SYSUTCDATETIME()`, { holder: holderId }, 'sql_assessment_pdf_slot_acquire')
+    return r.rows?.[0]?.slot_id ?? null
+  }
+  async releasePdfGenerationSlot(holderId) {
+    return this.query(`UPDATE dbo.opportunity_pdf_generation_slots SET holder_id=NULL,expires_at=NULL WHERE holder_id=@holder`, { holder: holderId }, 'sql_assessment_pdf_slot_release')
+  }
   async claim(id, recipient) {
     const prefix = recipient === 'customer' ? 'customer' : 'arup'
     const status = `${prefix}_email_status`

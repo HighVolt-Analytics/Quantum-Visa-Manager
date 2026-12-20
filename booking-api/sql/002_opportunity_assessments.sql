@@ -47,4 +47,15 @@ IF COL_LENGTH(N'dbo.opportunity_assessments', N'customer_email_last_attempt_at')
 IF COL_LENGTH(N'dbo.opportunity_assessments', N'customer_email_submitted_at') IS NULL ALTER TABLE dbo.opportunity_assessments ADD customer_email_submitted_at datetime2(0) NULL;
 IF COL_LENGTH(N'dbo.opportunity_assessments', N'arup_email_last_attempt_at') IS NULL ALTER TABLE dbo.opportunity_assessments ADD arup_email_last_attempt_at datetime2(0) NULL;
 IF COL_LENGTH(N'dbo.opportunity_assessments', N'arup_email_submitted_at') IS NULL ALTER TABLE dbo.opportunity_assessments ADD arup_email_submitted_at datetime2(0) NULL;
+
+IF OBJECT_ID(N'dbo.opportunity_pdf_generation_slots', N'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.opportunity_pdf_generation_slots (
+    slot_id tinyint NOT NULL CONSTRAINT pk_opportunity_pdf_generation_slots PRIMARY KEY,
+    holder_id uniqueidentifier NULL,
+    expires_at datetime2(0) NULL
+  );
+END;
+IF NOT EXISTS (SELECT 1 FROM dbo.opportunity_pdf_generation_slots WHERE slot_id=1) INSERT dbo.opportunity_pdf_generation_slots(slot_id) VALUES(1);
+IF NOT EXISTS (SELECT 1 FROM dbo.opportunity_pdf_generation_slots WHERE slot_id=2) INSERT dbo.opportunity_pdf_generation_slots(slot_id) VALUES(2);
 GO
