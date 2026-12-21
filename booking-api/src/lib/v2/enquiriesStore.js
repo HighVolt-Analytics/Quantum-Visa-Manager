@@ -63,4 +63,18 @@ export class EnquiriesStore {
       ORDER BY created_at ASC`, { limit }, 'sql_notification_backlog')
     return result.rows || []
   }
+  async recoverableAssessments(limit = 20) {
+    const result = await this.query(`UPDATE dbo.opportunity_assessments SET
+      customer_email_status=CASE WHEN customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 'unknown' ELSE customer_email_status END,
+      customer_email_retryable=CASE WHEN customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 0 ELSE customer_email_retryable END,
+      arup_email_status=CASE WHEN arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 'unknown' ELSE arup_email_status END,
+      arup_email_retryable=CASE WHEN arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()) THEN 0 ELSE arup_email_retryable END,
+      updated_at=SYSUTCDATETIME()
+      WHERE (customer_email_status='sending' AND customer_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME())) OR (arup_email_status='sending' AND arup_email_updated_at<DATEADD(minute,-5,SYSUTCDATETIME()));
+      SELECT TOP (@limit) 'opportunity_assessment' AS notification_type,assessment_id AS notification_id FROM dbo.opportunity_assessments
+      WHERE customer_email_status='pending' OR arup_email_status='pending'
+        OR (customer_email_status='failed' AND customer_email_retryable=1 AND customer_email_attempts<3 AND customer_email_updated_at<DATEADD(second,-CASE WHEN customer_email_attempts=1 THEN 60 WHEN customer_email_attempts=2 THEN 120 ELSE 240 END,SYSUTCDATETIME()))
+        OR (arup_email_status='failed' AND arup_email_retryable=1 AND arup_email_attempts<3 AND arup_email_updated_at<DATEADD(second,-CASE WHEN arup_email_attempts=1 THEN 60 WHEN arup_email_attempts=2 THEN 120 ELSE 240 END,SYSUTCDATETIME())) ORDER BY created_at`, { limit }, 'sql_assessment_recovery_scan')
+    return result.rows || []
+  }
 }

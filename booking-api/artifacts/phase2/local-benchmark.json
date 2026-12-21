@@ -1,0 +1,17 @@
+{
+  "kind": "local in-process PDF generation only",
+  "runtime": "v22.22.3",
+  "platform": "win32",
+  "iterations": 50,
+  "warmups": 5,
+  "pdfBytes": 42028,
+  "pdfPages": 4,
+  "durationMs": {
+    "min": 13.661,
+    "median": 15.3948,
+    "p95": 19.6796,
+    "max": 21.4914
+  },
+  "rssDeltaBytes": 36642816,
+  "measurementNotes": "Node RSS high-water delta across warm-up plus 50 generated PDFs; this includes process/runtime allocation and is not isolated per invocation. No SQL, queue or Graph network services were called. PDF output is held in memory only and discarded after each iteration."
+}

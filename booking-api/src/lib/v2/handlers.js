@@ -2,7 +2,7 @@ import { GraphError } from '../graph.js'
 import { clientIp, corsPreflight, json, originAllowed, withAllowedOriginCors } from '../http.js'
 import { createLogger, errorCode } from '../log.js'
 import { NOTE_PROPERTY_ID, readConfig } from '../config.js'
-import { verifyTurnstile } from '../turnstile.js'
+import { TURNSTILE_ACTION_NAMES, verifyTurnstile } from '../turnstile.js'
 import { publicWriteGate, readV2Config } from './config.js'
 import { deriveMarket } from './market.js'
 import { readMicrosoftBookings } from './microsoftBookings.js'
@@ -14,6 +14,7 @@ import { performance } from 'node:perf_hooks'
 import { EnquiriesStore } from './enquiriesStore.js'
 import { ConflictError } from '../tableStore.js'
 import { siteTurnstileHostnames } from './config.js'
+import { processOpportunityAssessmentMessage } from './opportunityAssessmentHandlers.js'
 
 function tokensMatch(provided, expected) {
   if (!expected || !provided) return false
@@ -64,11 +65,12 @@ export function graphClient(getToken, fetchImpl = fetch, onTiming) {
     if (res.status === 204) return null
     const data = await res.json().catch(() => null)
     if (!res.ok) {
-      const retryable = res.status === 429 || res.status >= 500
+      const retryable = res.status >= 500
       throw new GraphError(data?.error?.code || `http_${res.status}`, {
         status: res.status,
         retryable,
-        uncertain: retryable && method !== 'GET',
+        // Preserve the existing shared-client behavior for booking and enquiry workflows.
+        uncertain: res.status >= 500 && method !== 'GET',
       })
     }
     return data
@@ -109,13 +111,14 @@ export function graphClient(getToken, fetchImpl = fetch, onTiming) {
         singleValueExtendedProperties: [{ id: payload.propertyId, value: payload.bookingId }],
       })
     },
-    async sendMail({ sender, to, subject, body, idempotencyKey }) {
+    async sendMail({ sender, to, subject, body, bodyContentType = 'text', idempotencyKey, attachments = [] }) {
       await request(sender, 'POST', '/sendMail', {
         message: {
           subject,
-          body: { contentType: 'text', content: body },
+          body: { contentType: bodyContentType, content: body },
           toRecipients: [{ emailAddress: { address: to } }],
           internetMessageHeaders: [{ name: 'x-hv-booking-mail', value: idempotencyKey }],
+          ...(attachments.length ? { attachments: attachments.map((item) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: item.name, contentType: item.contentType, contentBytes: item.contentBytes })) } : {}),
         },
         saveToSentItems: true,
       })
@@ -262,13 +265,26 @@ async function publishEnquiryNotice(row, resources, log) {
   }
 }
 
-/** Azure Storage Queue consumer; message payloads contain only an enquiry id. */
+/** Azure Queue consumer; personal enquiry and assessment details remain in SQL. */
 export function makeV2EnquiryNotificationHandler(getResources, env = () => process.env) {
   return async (message, context) => {
     const log = createLogger(context)
     const started = performance.now()
     try {
       const body = typeof message === 'string' ? JSON.parse(message) : message
+      if (body && Object.keys(body).length === 3 && body.type === 'opportunity_assessment' && body.version === 1 && ENQUIRY_UUID.test(body.assessmentId || '')) {
+        const settings = env()
+        if (settings.LEDGERLINE_CALCULATOR_PROCESSING_ENABLED !== 'true' || settings.LEDGERLINE_CALCULATOR_EMERGENCY_STOP === 'true') {
+          log.info('v2_opportunity_assessment_paused', { status: 'feature_disabled' })
+          return
+        }
+        const resources = getResources()
+        resources.mail ||= resources.getToken ? graphClient(resources.getToken) : null
+        if (!resources.mail) throw new Error('graph_unconfigured')
+        await processOpportunityAssessmentMessage(body, resources, env(), log)
+        return
+      }
+      if (!body || typeof body !== 'object' || Object.keys(body).length !== 1 || typeof body.enquiryId !== 'string') throw new Error('invalid_enquiry_message')
       const id = body?.enquiryId
       if (!ENQUIRY_UUID.test(id || '')) throw new Error('invalid_enquiry_message')
       const cfg = readV2Config(env())
@@ -288,18 +304,30 @@ export function makeV2EnquiryNotificationHandler(getResources, env = () => proce
 }
 
 /** Recovery for durable SQL rows whose queue publish failed or was lost. */
-export function makeV2EnquiryNotificationRecoveryHandler(getResources) {
+export function makeV2EnquiryNotificationRecoveryHandler(getResources, env = () => process.env) {
   return async (_timer, context) => {
     const log = createLogger(context)
     const started = performance.now()
     try {
       const resources = getResources()
       const repo = new EnquiriesStore(resources.stores?.ledgerline, { log })
-      await repo.markStaleSendingUnknown()
-      const rows = await repo.pendingNotifications(20)
+      const legacyRows = await repo.pendingNotifications(20)
+      let assessmentRows = []
+      const settings = env()
+      if (settings.LEDGERLINE_CALCULATOR_PROCESSING_ENABLED === 'true' && settings.LEDGERLINE_CALCULATOR_EMERGENCY_STOP !== 'true') {
+        try { assessmentRows = await repo.recoverableAssessments(20) }
+        catch (err) { log.warn('v2_assessment_recovery_unavailable', { code: errorCode(err) }) }
+      }
+      const rows = [...legacyRows.map((row) => ({ notification_type: 'enquiry', notification_id: row.enquiry_id })), ...assessmentRows]
       let queued = 0
       for (const row of rows) {
-        if (await publishEnquiryNotice(row, resources, log)) queued++
+        if (row.notification_type === 'opportunity_assessment') {
+          try {
+            if (typeof resources.enqueueEnquiryNotification !== 'function') throw new Error('queue_unavailable')
+            await resources.enqueueEnquiryNotification({ type: 'opportunity_assessment', version: 1, assessmentId: row.notification_id })
+            queued++
+          } catch (err) { log.warn('v2_assessment_recovery_publish_failed', { code: errorCode(err) }) }
+        } else if (await publishEnquiryNotice({ enquiry_id: row.notification_id }, resources, log)) queued++
       }
       log.info('v2_enquiry_recovery_complete', { site: 'ledgerline', count: rows.length, status: queued })
     } catch (err) {
@@ -367,7 +395,7 @@ export function makeV2StaffEnquiryRetryHandler(getResources, env = () => process
   }
 }
 
-function serviceFrom(resources, env, log) {
+export function serviceFrom(resources, env, log) {
   const cfg = readV2Config(env)
   const v1 = readConfig(env)
   const graph = resources.getToken ? graphClient(resources.getToken) : null
@@ -388,6 +416,11 @@ function serviceFrom(resources, env, log) {
         secret: v1.turnstileSecret,
         expectedHostnames: args.expectedHostnames || [],
         expectedAction: v1.turnstileAction,
+        // Existing calculator tabs can keep a pre-hotfix widget action alive
+        // until they reload. Keep this legacy compatibility calculator-only.
+        expectedActions: args.calculator === true && TURNSTILE_ACTION_NAMES.has(v1.turnstileAction)
+          ? [...new Set([v1.turnstileAction, 'opportunity_assessment'])]
+          : undefined,
       }),
     }),
   }
