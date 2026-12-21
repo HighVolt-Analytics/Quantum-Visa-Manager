@@ -8,13 +8,6 @@ const SHARE_HASH = '#book-demo'
 const SHARE_KEY = 'home--book-demo'
 const SHARE_SITE = 'https://www.quantumvisamanager.com'
 
-const BENEFITS = [
-  { label: 'Handle more applications', icon: 'people' },
-  { label: 'Less administrative work', icon: 'clock' },
-  { label: 'Stay ahead of deadlines', icon: 'calendar' },
-  { label: 'Higher practice efficiency', icon: 'chart' },
-]
-
 function dismissed() {
   try {
     return sessionStorage.getItem(DISMISS_KEY) === '1'
@@ -29,42 +22,6 @@ function rememberDismissed() {
   } catch {
     /* Private browsing can block storage. Closing still works for this view. */
   }
-}
-
-function BenefitIcon({ name }) {
-  if (name === 'people') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="9" cy="8" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        <circle cx="16" cy="9" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        <path d="M4.5 18.2c.8-2.4 2.6-3.6 4.5-3.6s3.7 1.2 4.5 3.6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        <path d="M13.2 14.8c1.4-.3 2.6.1 3.5.9 1 .9 1.5 2 1.8 2.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-      </svg>
-    )
-  }
-  if (name === 'clock') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        <path d="M12 8v4.5l3 2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-      </svg>
-    )
-  }
-  if (name === 'calendar') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="4" y="5.5" width="16" height="14" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        <path d="M8 4.5v3M16 4.5v3M4 9.5h16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-        <path d="m9 14.2 1.8 1.8 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    )
-  }
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 16.5 9 11l3.2 3.2L20 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M14.5 7H20v5.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
 }
 
 function shareOrigin() {
@@ -288,16 +245,6 @@ export default function BookDemoEntry() {
                   <span>Find Your Saving Opportunities</span>
                 </span>
               </a>
-              <ul className="demo-pop__stats">
-                {BENEFITS.map((item) => (
-                  <li key={item.label} className="demo-pop__glass">
-                    <span className="demo-pop__mark" aria-hidden="true">
-                      <BenefitIcon name={item.icon} />
-                    </span>
-                    <span className="demo-pop__stat-copy">{item.label}</span>
-                  </li>
-                ))}
-              </ul>
             </div>
           </div>
 
