@@ -115,7 +115,7 @@ async function main() {
       document.querySelectorAll('.share-link').forEach((el) => { el.style.visibility = 'hidden' })
       const found = []
       document.querySelectorAll('.share-link[data-share-key]').forEach((link) => {
-        const card = link.closest('.clip, .win, .diff-col, .j-panel, .hero-video, .growth-hero, .matrix, .outcome, .step3, .card, .panel') || link
+        const card = link.closest('.clip, .win, .diff-col, .j-panel, .hero-video, .growth-hero, .matrix, .outcome, .step3, .card, .panel, .demo-pop__card') || link
         card.setAttribute('data-shoot', link.dataset.shareKey)
         found.push({
           key: link.dataset.shareKey,

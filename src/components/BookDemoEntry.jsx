@@ -4,6 +4,9 @@ import Logo from './Logo'
 
 const DISMISS_KEY = 'qvm-book-demo-entry'
 export const DEMO_LEAD_KEY = 'qvm-demo-lead'
+const SHARE_HASH = '#book-demo'
+const SHARE_KEY = 'home--book-demo'
+const SHARE_SITE = 'https://www.quantumvisamanager.com'
 
 const BENEFITS = [
   { label: 'Handle more applications', icon: 'people' },
@@ -64,6 +67,23 @@ function BenefitIcon({ name }) {
   )
 }
 
+function shareOrigin() {
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return SHARE_SITE
+  return location.origin
+}
+
+function ShareIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="M8.59 13.51 15.42 17.49" />
+      <path d="M15.41 6.51 8.59 10.49" />
+    </svg>
+  )
+}
+
 function ClickIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -108,7 +128,7 @@ function FieldIcon({ name }) {
 }
 
 export default function BookDemoEntry() {
-  const { pathname } = useLocation()
+  const { pathname, hash } = useLocation()
   const navigate = useNavigate()
   const titleId = useId()
   const descriptionId = useId()
@@ -116,14 +136,24 @@ export default function BookDemoEntry() {
   const closeRef = useRef(null)
   const [open, setOpen] = useState(false)
   const onBookDemoPage = pathname === '/book-demo'
+  const shareUrl = `${shareOrigin()}/share/${SHARE_KEY}.html`
+  const shareHref = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`
 
   useEffect(() => {
-    if (onBookDemoPage || dismissed()) {
+    if (onBookDemoPage) {
+      setOpen(false)
+      return
+    }
+    if (hash === SHARE_HASH) {
+      setOpen(true)
+      return
+    }
+    if (dismissed()) {
       setOpen(false)
       return
     }
     setOpen(true)
-  }, [onBookDemoPage])
+  }, [onBookDemoPage, hash])
 
   useEffect(() => {
     if (!open) return undefined
@@ -135,6 +165,7 @@ export default function BookDemoEntry() {
       if (event.key === 'Escape') {
         rememberDismissed()
         setOpen(false)
+        if (hash === SHARE_HASH) navigate(pathname, { replace: true })
         return
       }
       if (event.key !== 'Tab' || !dialogRef.current) return
@@ -156,13 +187,14 @@ export default function BookDemoEntry() {
       document.body.style.overflow = previousOverflow
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [open])
+  }, [open, hash, pathname, navigate])
 
   if (!open) return null
 
   const dismiss = () => {
     rememberDismissed()
     setOpen(false)
+    if (hash === SHARE_HASH) navigate(pathname, { replace: true })
   }
 
   const onSubmit = (event) => {
@@ -190,6 +222,7 @@ export default function BookDemoEntry() {
       <div
         ref={dialogRef}
         className="demo-pop__card"
+        id="book-demo"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -237,7 +270,7 @@ export default function BookDemoEntry() {
                   setOpen(false)
                 }}
               >
-                <span className="demo-pop__save-inner demo-pop__glass">
+                <span className="demo-pop__save-inner">
                   <span className="demo-pop__save-icon" aria-hidden="true">
                     <ClickIcon />
                   </span>
@@ -284,6 +317,17 @@ export default function BookDemoEntry() {
             <p className="demo-pop__note">30 minutes · Personalised ROI assessment · No obligation</p>
           </form>
         </div>
+        <a
+          className="share-link demo-pop__share"
+          data-share-key={SHARE_KEY}
+          data-share-landing="/#book-demo"
+          href={shareHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Share Book a Demo"
+        >
+          <ShareIcon />
+        </a>
       </div>
     </div>
   )
