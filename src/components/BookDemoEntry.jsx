@@ -228,6 +228,17 @@ export default function BookDemoEntry() {
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
       >
+        <a
+          className="share-link demo-pop__share"
+          data-share-key={SHARE_KEY}
+          data-share-landing="/#book-demo"
+          href={shareHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Share Book a Demo"
+        >
+          <ShareIcon />
+        </a>
         <button ref={closeRef} type="button" className="demo-pop__close" onClick={dismiss}>
           <span className="demo-pop__close-icon" aria-hidden="true" />
           <span className="demo-pop__sr">Close</span>
@@ -317,17 +328,6 @@ export default function BookDemoEntry() {
             <p className="demo-pop__note">30 minutes · Personalised ROI assessment · No obligation</p>
           </form>
         </div>
-        <a
-          className="share-link demo-pop__share"
-          data-share-key={SHARE_KEY}
-          data-share-landing="/#book-demo"
-          href={shareHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Share Book a Demo"
-        >
-          <ShareIcon />
-        </a>
       </div>
     </div>
   )
